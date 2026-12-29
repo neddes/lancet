@@ -12,7 +12,7 @@ priv struct KernelBenchRow {
 
 @derive(std.Json)
 priv struct BenchReport {
-    pub engine: str = "blood-0.0.26-arm64-opt3"
+    pub engine: str = "blood-0.0.26-arm64-opts-lto"
     pub kernels: Vec<KernelBenchRow>
 }
 
@@ -245,7 +245,7 @@ pub fn run_kernel_benchmarks(json_out: bool) -> u8 needs { std.sys.Stdio } {
     }
 
     let out = std.bytes.Bytes.new()
-    out.push_str("Lancet Native Blood Core Benchmarks (arm64 --opt 3)\n")
+    out.push_str("Lancet Native Blood Core Benchmarks (arm64 --opt s --lto full)\n")
     out.push_str("--------------------------------------------------------------------------------\n")
     for i in 0..rows.len() {
         let r = rows[i]

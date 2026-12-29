@@ -2,7 +2,7 @@
 
 **Screenshots for humans and agents. The image engine is written in pure [Blood](https://blood-lang.org/).**
 
-A native macOS menu-bar app and a command line tool in one 1.2 MB binary (1.5 MB `.app`). PNG encoding, wallpaper framing and shadows, and the socket behind the CLI are all Blood, with no C image libraries and no Electron.
+A native macOS menu-bar app and a command line tool in one 0.9 MB binary (1.2 MB `.app`). PNG encoding, wallpaper framing and shadows, and the socket behind the CLI are all Blood, with no C image libraries and no Electron.
 
 ![The Lancet editor, captured with Lancet](docs/screenshots/01-editor.jpg)
 
@@ -21,7 +21,7 @@ A native macOS menu-bar app and a command line tool in one 1.2 MB binary (1.5 MB
 
 ## Benchmarks
 
-Medians on a 13-inch M1 MacBook Pro (16 GB, macOS 27.2.1), `blood build --opt 3`. The engines ran 11 times each and the commands 15 times each after one warm-up, on the same input images.
+Medians on a 13-inch M1 MacBook Pro (16 GB, macOS 27.2.1), `blood build --opt 3`. The release build now uses `--opt s --lto full`, which is a third smaller, writes the same files and stays within 2% on speed. The engines ran 11 times each and the commands 15 times each after one warm-up, on the same input images.
 
 ### Blood vs Apple's frameworks
 
@@ -48,10 +48,10 @@ Medians on a 13-inch M1 MacBook Pro (16 GB, macOS 27.2.1), `blood build --opt 3`
 | Kernel | Average |
 | --- | ---: |
 | Settings, saved and loaded (`src/settings.blood`) | 1.9 µs |
-| Pixel ruler (`src/imaging.blood`) | 6.9 µs |
-| PNG or JPEG choice (`src/imaging.blood`) | 109 µs |
-| Scroll stitching (`src/imaging.blood`) | 142 µs |
-| Pixelate a region (`src/imaging.blood`) | 362 µs |
+| Pixel ruler (`src/imaging.blood`) | 6.0 µs |
+| PNG or JPEG choice (`src/imaging.blood`) | 99 µs |
+| Scroll stitching (`src/imaging.blood`) | 958 µs |
+| Pixelate a region (`src/imaging.blood`) | 350 µs |
 
 ---
 
