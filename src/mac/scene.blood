@@ -62,7 +62,7 @@ pub fn tool_name(t: ToolKind) -> str {
     }
 }
 
-priv fn mark_font(stroke: f64) -> u64 needs { Mac } { font(std.f64.max(14.0, 12.0 + stroke * 2.0), SEMIBOLD) }
+pub fn mark_font(stroke: f64) -> u64 needs { Mac } { font(std.f64.max(14.0, 12.0 + stroke * 2.0), SEMIBOLD) }
 
 /// The area a mark covers.
 pub fn mark_box(m: Mark) -> Rect needs { Mac } {
@@ -84,8 +84,8 @@ pub fn mark_box(m: Mark) -> Rect needs { Mac } {
         let d = dict()
         put(d, lit(c"NSFont"), mark_font(m.stroke))
         let s = measure(ns(t), d)
-        let x = if m.filled { 14.0 } else { 4.0 }
-        let y = if m.filled { 7.0 } else { 3.0 }
+        let x = if m.filled { LABEL_SIDE } else { 4.0 }
+        let y = if m.filled { LABEL_EDGE } else { 3.0 }
         return rect(m.from.x - x, m.from.y - y, s.x + x * 2.0, s.y + y * 2.0)
     }
     if m.kind == .Measure { return m.across.union(m.down) }
@@ -217,9 +217,10 @@ priv fn draw_highlight(m: Mark) needs { Mac } {
     restore_state()
 }
 
-/// How far a badge reaches past its text.
-pub const LABEL_SIDE: f64 = 13.0
-pub const LABEL_EDGE: f64 = 6.0
+/// How far a badge reaches past its text, and its rounded-rect corner radius.
+pub const LABEL_SIDE: f64 = 10.0
+pub const LABEL_EDGE: f64 = 5.0
+pub const LABEL_RADIUS: f64 = 6.0
 pub fn label_size(m: Mark) -> Pt needs { Mac } { measure(ns(m.text), attrs(mark_font(m.stroke), 0)) }
 
 priv fn draw_label(m: Mark) needs { Mac } {
@@ -230,8 +231,8 @@ priv fn draw_label(m: Mark) needs { Mac } {
         let s = label_size(m)
         let back = rect(m.from.x - LABEL_SIDE, m.from.y - LABEL_EDGE, s.x + LABEL_SIDE * 2.0, s.y + LABEL_EDGE * 2.0)
         save_state()
-        shadow(0.26, 8.0, -2.5)
-        fill_round(back, back.h * 0.5, ink(m.color))
+        shadow(0.24, 8.0, -2.5)
+        fill_round(back, LABEL_RADIUS, ink(m.color))
         restore_state()
     }
     draw_text(t, m.from.x, m.from.y, attrs(face, if m.filled { plain_white() } else { ink(m.color) }))
@@ -421,15 +422,36 @@ pub fn draw_cover(img: u64, r: Rect) needs { Mac } {
 pub fn wallpaper_url(screen: u64) -> u64 needs { Mac } {
     msg1(msg(cls(c"NSWorkspace"), c"sharedWorkspace"), c"desktopImageURLForScreen:", screen)
 }
-/// The desktop picture, or 0 when there is none to read.
+/// The current macOS desktop wallpaper (cached), or 0 when unavailable.
 pub fn wallpaper_image(screen: u64) -> u64 needs { Mac } {
+    let key = wallpaper_key(screen)
+    let cached_key = global(c"lcWallpaperImgKey")
+    let cached_img = global(c"lcWallpaperImg")
+    if cached_img != 0 && cached_key != 0 && text_of(cached_key) == key {
+        return cached_img
+    }
+    let cg = wallpaper_cg(screen)
+    if cg != 0 {
+        let k = if screen == 0 { 2.0 } else { std.f64.max(1.0, num(screen, c"backingScaleFactor")) }
+        let img = image_from_cg(cg, k)
+        Mac.image_release(cg)
+        if img != 0 {
+            set_global(c"lcWallpaperImgKey", ns(key))
+            set_global(c"lcWallpaperImg", img)
+            return img
+        }
+    }
     let url = wallpaper_url(screen)
     if url == 0 { return 0 }
     let img = msg1(alloc(c"NSImage"), c"initWithContentsOfURL:", url)
     if img == 0 { return 0 }
     let _ = Mac.autorelease(img)
     let s = image_size(img)
-    if s.x > 0.0 && s.y > 0.0 { img } else { 0 }
+    if s.x > 0.0 && s.y > 0.0 {
+        set_global(c"lcWallpaperImgKey", ns(key))
+        set_global(c"lcWallpaperImg", img)
+        img
+    } else { 0 }
 }
 
 priv fn draw_frame(s: Scene, r: Rect) needs { Mac } {

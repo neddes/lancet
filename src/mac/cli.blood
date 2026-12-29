@@ -38,12 +38,12 @@ priv const FOREVER: u64 = 18446744073709551615
 priv const NOW: u64 = 0
 
 /// A bare object with a semaphore that a callback signals.
-priv fn waiter() -> u64 needs { Mac } {
+pub fn waiter() -> u64 needs { Mac } {
     let w = new(c"NSObject")
     set_prop(w, c"lcSignal", Mac.autorelease(Mac.semaphore(0)))
     w
 }
-priv fn wait_for(w: u64, seconds: f64) needs { Mac } {
+pub fn wait_for(w: u64, seconds: f64) needs { Mac } {
     let _ = Mac.semaphore_wait(prop(w, c"lcSignal"), Mac.dispatch_time(NOW, (seconds * 1000000000.0).to_i64()))
 }
 @c_fn("lc_answer")
@@ -57,15 +57,15 @@ pub fn lc_answer(b: u64, got: u64, error: u64) {
 }
 /// What a request gave, or 0 with the reason in `lcError`.
 @derive(Copy)
-priv struct Answer { pub got: u64, pub error: u64 }
-priv fn Answer.why(a: Answer, otherwise: str) -> str needs { Mac } {
+pub struct Answer { pub got: u64, pub error: u64 }
+pub fn Answer.why(a: Answer, otherwise: str) -> str needs { Mac } {
     let t = text_of(msg(a.error, c"localizedDescription"))
     if is_screen_capture_denied(a.error) {
         return if t.is_empty() { "Screen Recording permission needed" } else { "Screen Recording permission needed ($t)" }
     }
     if t.is_empty() { otherwise.clone() } else { t }
 }
-priv fn answer_of(w: u64) -> Answer needs { Mac } { Answer { got: prop(w, c"lcGot"), error: prop(w, c"lcError") } }
+pub fn answer_of(w: u64) -> Answer needs { Mac } { Answer { got: prop(w, c"lcGot"), error: prop(w, c"lcError") } }
 
 priv fn on_screen() -> Answer needs { Mac } {
     let w = waiter()

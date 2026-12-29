@@ -32,6 +32,7 @@ pub fn canvas(v: u64) -> Canvas needs { Mac } {
 }
 /// Stores the state and redraws.
 pub fn keep(v: u64, move c: Canvas) needs { Mac } {
+    if is_typing(v) { layout_text_field(v, c) }
     let b = prop(v, c"lcState")
     let _ = std.hot.box_take<Canvas>(b)
     std.hot.box_put(b, move c)
@@ -243,6 +244,36 @@ priv fn draw_handles(c: Canvas) needs { Mac } {
 
 pub fn is_typing(v: u64) -> bool needs { Mac } { prop(v, c"lcField") != 0 }
 
+/// Sizes the live text box and field so they match `draw_label` and grow with the text.
+priv fn layout_text_field(v: u64, c: Canvas) needs { Mac } {
+    let wrap = prop(v, c"lcFieldBox")
+    let f = prop(v, c"lcField")
+    if wrap == 0 || f == 0 { return }
+    let m = Mark { color: c.color, filled: c.badge, stroke: c.stroke }
+    if c.scene.hidden is .Some(i) {
+        if i < c.scene.marks.len() { m = c.scene.marks[i].clone() }
+    }
+    let font_pt = std.f64.max(14.0, 12.0 + m.stroke * 2.0) * c.zoom
+    let face = font(font_pt, SEMIBOLD)
+    backdrop(wrap, if m.filled { ink(m.color) } else { white(0.12, 0.90) })
+    round_layer(wrap, LABEL_RADIUS * c.zoom)
+    call1(f, c"setFont:", face)
+    call1(f, c"setTextColor:", if m.filled { plain_white() } else { ink(m.color) })
+    let side = (if m.filled { LABEL_SIDE } else { 4.0 }) * c.zoom
+    let edge = (if m.filled { LABEL_EDGE } else { 3.0 }) * c.zoom
+    let ed = msg(f, c"currentEditor")
+    let raw = if ed != 0 { msg(ed, c"string") } else { msg(f, c"stringValue") }
+    let has_text = raw != 0 && msg(raw, c"length") > 0
+    let s = measure(if has_text { raw } else { lit(c"Ag") }, attrs(face, 0))
+    let min_w = 24.0 * c.zoom
+    let caret = 10.0 * c.zoom
+    let text_w = if has_text { std.f64.max(min_w, std.f64.ceil(s.x) + caret) } else { min_w }
+    let text_h = std.f64.ceil(s.y)
+    let at = to_view(v, c, c.text_at)
+    call_rect(wrap, c"setFrame:", rect(at.x - side, at.y - edge, text_w + side * 2.0, text_h + edge * 2.0))
+    call_rect(f, c"setFrame:", rect(side - 2.0, edge, text_w + 4.0, text_h))
+}
+
 /// Opens a text field at `p`, over text mark `over` when there is one.
 priv fn type_at(v: u64, p: Pt, over: Option<u64>) needs { Mac } {
     commit_text(v)
@@ -251,20 +282,26 @@ priv fn type_at(v: u64, p: Pt, over: Option<u64>) needs { Mac } {
     if over is .Some(i) { m = c.scene.marks[i].clone() }
     c.text_at = p
     c.scene.hidden = over
-    let size = std.f64.max(14.0, 12.0 + m.stroke * 2.0) * c.zoom
-    let at = to_view(v, c, p)
-    let f = view_new(c"NSTextField", rect(at.x - 12.0, at.y - 6.0, 220.0, size + 16.0))
+    let font_pt = std.f64.max(14.0, 12.0 + m.stroke * 2.0) * c.zoom
+    let wrap = view_new(c"NSView", rect(0.0, 0.0, 40.0, 30.0))
+    backdrop(wrap, if m.filled { ink(m.color) } else { white(0.12, 0.90) })
+    round_layer(wrap, LABEL_RADIUS * c.zoom)
+    let f = view_new(c"NSTextField", rect(0.0, 0.0, 30.0, 20.0))
     set_text(f, m.text)
-    call1(f, c"setFont:", font(size, SEMIBOLD))
+    call1(f, c"setFont:", font(font_pt, SEMIBOLD))
     call1(f, c"setBordered:", 0)
     call1(f, c"setFocusRingType:", 1)
-    call1(f, c"setDrawsBackground:", 1)
-    call1(f, c"setBackgroundColor:", if m.filled { ink(m.color) } else { white(0.12, 0.92) })
+    call1(f, c"setDrawsBackground:", 0)
     call1(f, c"setTextColor:", if m.filled { plain_white() } else { ink(m.color) })
-    round_layer(f, (size + 16.0) * 0.5)
+    let cell = msg(f, c"cell")
+    call1(cell, c"setWraps:", 0)
+    call1(cell, c"setScrollable:", 1)
     call1(f, c"setDelegate:", v)
-    add(v, f)
+    add(wrap, f)
+    add(v, wrap)
+    set_prop(v, c"lcFieldBox", wrap)
     set_prop(v, c"lcField", f)
+    layout_text_field(v, c)
     keep(v, move c)
     call1(msg(v, c"window"), c"makeFirstResponder:", f)
 }
@@ -273,12 +310,16 @@ priv fn type_at(v: u64, p: Pt, over: Option<u64>) needs { Mac } {
 pub fn commit_text(v: u64) needs { Mac } {
     let f = prop(v, c"lcField")
     if f == 0 { return }
+    let wrap = prop(v, c"lcFieldBox")
     let _ = Mac.autorelease(Mac.retain(f))
+    if wrap != 0 { let _ = Mac.autorelease(Mac.retain(wrap)) }
     let typed = msg(f, c"stringValue")
     let text = text_of(msg1(typed, c"stringByTrimmingCharactersInSet:", msg(cls(c"NSCharacterSet"), c"newlineCharacterSet")))
     // Taking the field away ends editing, which comes back here: forget it first.
     set_prop(v, c"lcField", 0)
+    set_prop(v, c"lcFieldBox", 0)
     call(f, c"removeFromSuperview")
+    if wrap != 0 { call(wrap, c"removeFromSuperview") }
 
     let c = canvas(v)
     let over = c.scene.hidden
@@ -382,7 +423,23 @@ priv fn press(v: u64, event: u64) needs { Mac } {
             }
         }
         .Text => {
-            type_at(v, p, .None)
+            let hit: Option<u64> = .None
+            for i in 0..c.scene.marks.len() {
+                if c.scene.marks[i].kind == .Text && mark_box(c.scene.marks[i]).inset(-4.0, -4.0).has(p) {
+                    hit = .Some(i)
+                }
+            }
+            c.selected = .None
+            if hit is .Some(i) {
+                let at = c.scene.marks[i].from
+                keep(v, move c)
+                type_at(v, at, .Some(i))
+                return
+            }
+            let line_h = measure(lit(c"Ag"), attrs(mark_font(c.stroke), 0)).y
+            let start = pt(p.x, p.y - line_h * 0.5)
+            keep(v, move c)
+            type_at(v, start, .None)
             return
         }
         .Counter => {
@@ -552,6 +609,7 @@ pub fn lc_canvas_action(this: u64, cmd: u64, sender: u64) {
         else if cmd == sel(c"copy:") { copy_result(editor, false) }
         else if cmd == sel(c"paste:") { let _ = paste_overlay(this) }
         else if cmd == sel(c"cancelOperation:") { escape(editor) }
+        else if cmd == sel(c"controlTextDidChange:") { layout_text_field(this, canvas(this)) }
         else if cmd == sel(c"controlTextDidEndEditing:") { commit_text(this) }
         else if cmd == sel(c"magnifyWithEvent:") {
             zoom_to(editor, canvas(this).zoom * (1.0 + num(sender, c"magnification")))
@@ -589,6 +647,7 @@ pub fn install_canvas_class() needs { Mac } {
     method(v, c"copy:", VOID_OBJ, a)
     method(v, c"paste:", VOID_OBJ, a)
     method(v, c"cancelOperation:", VOID_OBJ, a)
+    method(v, c"controlTextDidChange:", VOID_OBJ, a)
     method(v, c"controlTextDidEndEditing:", VOID_OBJ, a)
     method(v, c"magnifyWithEvent:", VOID_OBJ, a)
     method(v, c"scrollWheel:", VOID_OBJ, a)

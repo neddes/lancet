@@ -56,21 +56,99 @@ priv fn wallpaper_cache() -> u64 needs { Mac } {
     made
 }
 
-/// Decodes the desktop picture once, at screen size, and keeps it until the file changes.
-priv fn cache_wallpaper(screen: u64) needs { Mac } {
-    let s = if screen != 0 { screen } else if main_screen() != 0 { main_screen() } else { first(screens()) }
-    let url = wallpaper_url(s)
-    let file = msg(url, c"path")
-    if file == 0 { return }
-    let info = msg2(msg(cls(c"NSFileManager"), c"defaultManager"), c"attributesOfItemAtPath:error:", file, 0)
-    let changed = num(msg1(info, c"objectForKey:", constant(c"NSFileModificationDate")), c"timeIntervalSince1970")
-    let key = std.bytes.of_str("${text_of(file)}:${round_i64(changed)}")
-    let cache = wallpaper_cache()
-    if Mac.core_wallpaper_matches(cache, key.view_of()) != 0 { return }
+priv fn file_mtime(path: u64) -> i64 needs { Mac } {
+    if path == 0 { return 0 }
+    let info = msg2(msg(cls(c"NSFileManager"), c"defaultManager"), c"attributesOfItemAtPath:error:", path, 0)
+    if info == 0 { return 0 }
+    round_i64(num(msg1(info, c"objectForKey:", constant(c"NSFileModificationDate")), c"timeIntervalSince1970"))
+}
 
+priv fn resolve_screen(screen: u64) -> u64 needs { Mac } {
+    if screen != 0 { screen } else if main_screen() != 0 { main_screen() } else { first(screens()) }
+}
+
+/// Cache key that invalidates when display, macOS wallpaper store, desktop URL, appearance, or TCC changes.
+pub fn wallpaper_key(screen: u64) -> str needs { Mac } {
+    let s = resolve_screen(screen)
+    let did: u32 = if s == 0 { 0 } else { display_id(s) }
+    let f = if s == 0 { Rect {} } else { rect_of(s, c"frame") }
+    let store = std.path.join(home(), "Library/Application Support/com.apple.wallpaper/Store/Index.plist")
+    let store_t = file_mtime(ns(store))
+    let url = if s == 0 { 0 } else { wallpaper_url(s) }
+    let file = msg(url, c"path")
+    let file_t = file_mtime(file)
+    let appear = text_of(msg(msg(app(), c"effectiveAppearance"), c"name"))
+    let live: i32 = if Mac.can_capture_screen() { 1 } else { 0 }
+    "wp:$live:$did:${round_i64(f.w)}x${round_i64(f.h)}:$appear:$store_t:${text_of(file)}:$file_t"
+}
+
+/// Captures the live macOS Wallpaper window for `screen` via ScreenCaptureKit.
+/// Works for dynamic, Sequoia/Tahoe, aerial, solid, and custom wallpapers where
+/// `NSWorkspace.desktopImageURLForScreen:` returns a stale DefaultDesktop.heic.
+/// Returns a retained `CGImage` (caller must `Mac.image_release`) or 0.
+priv fn live_wallpaper_cg(screen: u64) -> u64 needs { Mac } {
+    if !Mac.can_capture_screen() { return 0 }
+    let s = resolve_screen(screen)
+    let cw = waiter()
+    shareable(true, block(Mac.answer_cb().raw(), cw))
+    wait_for(cw, 1.5)
+    let content = answer_of(cw).got
+    if content == 0 { return 0 }
+
+    let primary = first(screens())
+    let primary_h = if primary == 0 { 0.0 } else { rect_of(primary, c"frame").h }
+    let sf = if s == 0 { Rect {} } else { rect_of(s, c"frame") }
+    let tx = sf.x
+    let ty = primary_h - (sf.y + sf.h)
+
+    let all = msg(content, c"windows")
+    let exact: u64 = 0
+    let fallback: u64 = 0
+    for i in 0..count(all) {
+        let w = at(all, i)
+        if msg(w, c"windowLayer").to_i64() >= 0 { continue }
+        let title = text_of(msg(w, c"title"))
+        let owner = text_of(msg(msg(w, c"owningApplication"), c"applicationName"))
+        let is_wp = title == "Wallpaper"
+            || title.starts_with("Wallpaper-")
+            || title.starts_with("Desktop Picture")
+            || owner == "WindowManager" && title.contains("Wallpaper")
+        if !is_wp { continue }
+        let wf = rect_of(w, c"frame")
+        if wf.w < 100.0 || wf.h < 100.0 { continue }
+        if fallback == 0 { fallback = w }
+        if s != 0
+            && std.f64.abs(wf.x - tx) <= 4.0
+            && std.f64.abs(wf.y - ty) <= 4.0
+            && std.f64.abs(wf.w - sf.w) <= 4.0
+            && std.f64.abs(wf.h - sf.h) <= 4.0
+        {
+            exact = w
+            break
+        }
+    }
+    let wp = if exact != 0 { exact } else { fallback }
+    if wp == 0 { return 0 }
+
+    let wf = rect_of(wp, c"frame")
+    let k = std.f64.max(1.0, scale_of(s))
+    let cfg = stream_config(wf.w, wf.h, k)
+    call1(cfg, c"setScalesToFit:", 0)
+    let sw = waiter()
+    shoot(window_filter(wp), cfg, block(Mac.answer_cb().raw(), sw))
+    wait_for(sw, 1.5)
+    let cg = answer_of(sw).got
+    if cg == 0 { 0 } else { Mac.image_retain(cg) }
+}
+
+/// Fallback: reads the static desktop image URL when live capture isn't available.
+priv fn url_wallpaper_cg(screen: u64) -> u64 needs { Mac } {
+    let s = resolve_screen(screen)
+    let url = if s == 0 { 0 } else { wallpaper_url(s) }
+    if url == 0 { return 0 }
     let source = Mac.source_from_url(url, 0)
-    if source == 0 { return }
-    let f = rect_of(s, c"frame")
+    if source == 0 { return 0 }
+    let f = if s == 0 { Rect {} } else { rect_of(s, c"frame") }
     let longest = if s == 0 { 3024.0 } else { std.f64.max(f.w, f.h) * std.f64.max(1.0, scale_of(s)) }
     let how = dict()
     put(how, constant(c"kCGImageSourceCreateThumbnailFromImageAlways"), yes())
@@ -79,6 +157,24 @@ priv fn cache_wallpaper(screen: u64) needs { Mac } {
     put(how, constant(c"kCGImageSourceShouldCacheImmediately"), yes())
     let cg = Mac.source_thumbnail(source, 0, how)
     Mac.cf_release(source)
+    cg
+}
+
+/// Returns a retained `CGImage` of `screen`'s current macOS wallpaper (live first, URL fallback).
+pub fn wallpaper_cg(screen: u64) -> u64 needs { Mac } {
+    let live = live_wallpaper_cg(screen)
+    if live != 0 { live } else { url_wallpaper_cg(screen) }
+}
+
+/// Decodes the current desktop wallpaper once per screen/change and keeps it in cache.
+priv fn cache_wallpaper(screen: u64) needs { Mac } {
+    let s = resolve_screen(screen)
+    let key_str = wallpaper_key(s)
+    let key = std.bytes.of_str(key_str)
+    let cache = wallpaper_cache()
+    if Mac.core_wallpaper_matches(cache, key.view_of()) != 0 { return }
+
+    let cg = wallpaper_cg(s)
     if cg == 0 { return }
     let w = Mac.image_width(cg)
     let h = Mac.image_height(cg)
@@ -87,6 +183,8 @@ priv fn cache_wallpaper(screen: u64) needs { Mac } {
         let _ = Mac.core_wallpaper_set(cache, key.view_of(), w.to_u32(), h.to_u32(), raw, w * h * 4)
         Mac.free(raw)
     }
+    set_global(c"lcWallpaperImgKey", ns(key_str))
+    set_global(c"lcWallpaperImg", image_from_cg(cg, std.f64.max(1.0, scale_of(s))))
     Mac.image_release(cg)
 }
 
