@@ -37,28 +37,70 @@ static NSImage *bs_nsimage_from_cgimage(CGImageRef cgImg, CGFloat scale) {
 }
 
 // ============================================================================
-// Window Background Compositing (Wallpaper / Transparent / Solid / Trim)
+// Window Background Compositing (Backed by Pure Blood Wallpaper Cache & Engine!)
 // ============================================================================
 
-static NSImage *bs_load_wallpaper_for_screen(NSScreen *screen, CGSize targetSize) {
-    NSURL *url = [[NSWorkspace sharedWorkspace] desktopImageURLForScreen:screen ?: [NSScreen mainScreen]];
-    if (url) {
-        NSImage *img = [[NSImage alloc] initWithContentsOfURL:url];
-        if (img && img.size.width > 0 && img.size.height > 0) {
-            return img;
+static uint64_t bs_wp_cache_handle(void) {
+    static uint64_t gHandle = 0;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gHandle = bs_core_wp_cache_init();
+    });
+    return gHandle;
+}
+
+static void bs_ensure_wallpaper_cached(NSScreen *screen) {
+    uint64_t handle = bs_wp_cache_handle();
+    if (handle == 0) return;
+
+    NSScreen *scr = screen ?: ([NSScreen mainScreen] ?: [NSScreen screens].firstObject);
+    NSURL *url = [[NSWorkspace sharedWorkspace] desktopImageURLForScreen:scr];
+    if (!url || !url.path) return;
+
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:url.path error:nil];
+    NSDate *mtime = attrs[NSFileModificationDate];
+    NSString *cacheKey = [NSString stringWithFormat:@"%@:%.0f", url.path, mtime ? [mtime timeIntervalSince1970] : 0.0];
+    NSData *keyData = [cacheKey dataUsingEncoding:NSUTF8StringEncoding];
+    if (bs_core_wp_cache_matches(handle, (const uint8_t *)keyData.bytes, (size_t)keyData.length) != 0) {
+        return; // Cache hit in pure Blood memory! Zero disk I/O!
+    }
+
+    // Decode wallpaper ONCE capped to display pixel resolution via ImageIO
+    CGFloat sc = scr ? fmax(1.0, scr.backingScaleFactor) : 2.0;
+    CGFloat maxDim = scr ? fmax(scr.frame.size.width * sc, scr.frame.size.height * sc) : 3024.0;
+    CGImageRef wpCG = NULL;
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+    if (src) {
+        NSDictionary *opts = @{
+            (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+            (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @((NSInteger)ceil(maxDim)),
+            (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES,
+        };
+        wpCG = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+        CFRelease(src);
+    }
+    if (!wpCG) return;
+
+    uint32_t w = (uint32_t)CGImageGetWidth(wpCG);
+    uint32_t h = (uint32_t)CGImageGetHeight(wpCG);
+    if (w > 0 && h > 0) {
+        size_t len = (size_t)w * (size_t)h * 4;
+        uint8_t *rgba = (uint8_t *)malloc(len);
+        if (rgba) {
+            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+            CGContextRef ctx = CGBitmapContextCreate(rgba, w, h, 8, (size_t)w * 4, cs,
+                                                     kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+            if (ctx) {
+                CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), wpCG);
+                bs_core_wp_cache_set(handle, (const uint8_t *)keyData.bytes, (size_t)keyData.length, w, h, rgba, len);
+                CGContextRelease(ctx);
+            }
+            CGColorSpaceRelease(cs);
+            free(rgba);
         }
     }
-    // Crisp fallback macOS-inspired gradient wallpaper
-    return [NSImage imageWithSize:targetSize flipped:NO drawingHandler:^BOOL(NSRect rect) {
-        NSGradient *g = [[NSGradient alloc] initWithColors:@[
-            [NSColor colorWithSRGBRed:0.13 green:0.09 blue:0.42 alpha:1.0],
-            [NSColor colorWithSRGBRed:0.28 green:0.19 blue:0.64 alpha:1.0],
-            [NSColor colorWithSRGBRed:0.56 green:0.32 blue:0.78 alpha:1.0],
-            [NSColor colorWithSRGBRed:0.86 green:0.52 blue:0.76 alpha:1.0]
-        ]];
-        [g drawInRect:rect angle:62.0];
-        return YES;
-    }];
+    CGImageRelease(wpCG);
 }
 
 static NSImage *bs_compose_window_image(CGImageRef winCG, CGFloat scale, NSScreen *screen) {
@@ -67,73 +109,75 @@ static NSImage *bs_compose_window_image(CGImageRef winCG, CGFloat scale, NSScree
     NSString *mode = cfg.windowBg ?: @"wallpaper";
 
     CGFloat s = fmax(1.0, scale);
-    CGFloat winW = CGImageGetWidth(winCG) / s;
-    CGFloat winH = CGImageGetHeight(winCG) / s;
+    uint32_t winPxW = (uint32_t)CGImageGetWidth(winCG);
+    uint32_t winPxH = (uint32_t)CGImageGetHeight(winCG);
+    if (winPxW == 0 || winPxH == 0) return nil;
 
     if ([mode isEqualToString:@"trim"] || [mode isEqualToString:@"transparent"]) {
         return bs_nsimage_from_cgimage(winCG, s);
     }
 
-    // Pad gracefully around the captured window (just like Screenshot 1!)
-    CGFloat padX = fmax(42.0, fmin(76.0, winW * 0.048));
-    CGFloat padY = fmax(38.0, fmin(68.0, winH * 0.052));
-    CGSize canvasSize = CGSizeMake(round(winW + padX * 2.0), round(winH + padY * 2.0));
-    NSInteger pxW = (NSInteger)llround(canvasSize.width * s);
-    NSInteger pxH = (NSInteger)llround(canvasSize.height * s);
+    CGFloat winW = winPxW / s;
+    CGFloat winH = winPxH / s;
+    CGFloat padXPt = fmax(42.0, fmin(76.0, winW * 0.048));
+    CGFloat padYPt = fmax(38.0, fmin(68.0, winH * 0.052));
+    uint32_t padX = (uint32_t)llround(padXPt * s);
+    uint32_t padY = (uint32_t)llround(padYPt * s);
+    uint32_t radiusPx = (uint32_t)llround(12.0 * s);
+    uint32_t outPxW = winPxW + padX * 2;
+    uint32_t outPxH = winPxH + padY * 2;
+    CGSize canvasSize = CGSizeMake(outPxW / s, outPxH / s);
+
+    // Extract premultiplied RGBA pixels of the captured window
+    size_t winLen = (size_t)winPxW * (size_t)winPxH * 4;
+    uint8_t *winRGBA = (uint8_t *)malloc(winLen);
+    if (!winRGBA) return bs_nsimage_from_cgimage(winCG, s);
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef wctx = CGBitmapContextCreate(winRGBA, winPxW, winPxH, 8, (size_t)winPxW * 4, cs,
+                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    if (wctx) {
+        CGContextDrawImage(wctx, CGRectMake(0, 0, winPxW, winPxH), winCG);
+        CGContextRelease(wctx);
+    }
+    CGColorSpaceRelease(cs);
+
+    BOOL useSolid = [mode isEqualToString:@"solid"];
+    uint8_t sr = 45, sg = 49, sb = 56;
+    if (useSolid) {
+        NSColor *scol = [[cfg solidBgColor] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+        if (scol) {
+            sr = (uint8_t)lrint(fmax(0.0, fmin(1.0, scol.redComponent)) * 255.0);
+            sg = (uint8_t)lrint(fmax(0.0, fmin(1.0, scol.greenComponent)) * 255.0);
+            sb = (uint8_t)lrint(fmax(0.0, fmin(1.0, scol.blueComponent)) * 255.0);
+        }
+    } else {
+        bs_ensure_wallpaper_cached(screen);
+    }
 
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
         initWithBitmapDataPlanes:NULL
-                      pixelsWide:pxW
-                      pixelsHigh:pxH
+                      pixelsWide:(NSInteger)outPxW
+                      pixelsHigh:(NSInteger)outPxH
                    bitsPerSample:8
                  samplesPerPixel:4
                         hasAlpha:YES
                         isPlanar:NO
                   colorSpaceName:NSCalibratedRGBColorSpace
-                     bytesPerRow:pxW * 4
+                     bytesPerRow:(NSInteger)outPxW * 4
                     bitsPerPixel:32];
     rep.size = canvasSize;
 
-    [NSGraphicsContext saveGraphicsState];
-    NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
-    ctx.imageInterpolation = NSImageInterpolationHigh;
-    [NSGraphicsContext setCurrentContext:ctx];
+    size_t outLen = (size_t)outPxW * (size_t)outPxH * 4;
+    int32_t ok = bs_core_wp_compose(
+        bs_wp_cache_handle(),
+        useSolid ? 1 : 0, sr, sg, sb,
+        winRGBA, winLen, winPxW, winPxH,
+        padX, padY, radiusPx,
+        rep.bitmapData, outLen);
+    free(winRGBA);
 
-    NSRect fullRect = NSMakeRect(0, 0, canvasSize.width, canvasSize.height);
-    if ([mode isEqualToString:@"solid"]) {
-        [[cfg solidBgColor] setFill];
-        NSRectFill(fullRect);
-    } else {
-        // Wallpaper aspect-fill
-        NSImage *wp = bs_load_wallpaper_for_screen(screen, canvasSize);
-        CGFloat wpW = wp.size.width;
-        CGFloat wpH = wp.size.height;
-        CGFloat scaleFill = fmax(canvasSize.width / fmax(1.0, wpW), canvasSize.height / fmax(1.0, wpH));
-        CGFloat drawW = wpW * scaleFill;
-        CGFloat drawH = wpH * scaleFill;
-        NSRect drawRect = NSMakeRect((canvasSize.width - drawW) * 0.5, (canvasSize.height - drawH) * 0.5, drawW, drawH);
-        [wp drawInRect:drawRect fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1.0];
-    }
-
-    // Draw window centered with rounded corners & crisp macOS elevation shadow
-    NSRect winRect = NSMakeRect(padX, padY, winW, winH);
-    [NSGraphicsContext saveGraphicsState];
-    NSShadow *shadow = [[NSShadow alloc] init];
-    shadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.42];
-    shadow.shadowBlurRadius = 30.0;
-    shadow.shadowOffset = NSMakeSize(0, -12.0);
-    [shadow set];
-    [[NSColor colorWithWhite:0.1 alpha:1.0] setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:winRect xRadius:12.0 yRadius:12.0] fill];
-    [NSGraphicsContext restoreGraphicsState];
-
-    [NSGraphicsContext saveGraphicsState];
-    [[NSBezierPath bezierPathWithRoundedRect:winRect xRadius:12.0 yRadius:12.0] addClip];
-    NSImage *winImg = bs_nsimage_from_cgimage(winCG, s);
-    [winImg drawInRect:winRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
-    [NSGraphicsContext restoreGraphicsState];
-
-    [NSGraphicsContext restoreGraphicsState];
+    if (!ok) return bs_nsimage_from_cgimage(winCG, s);
 
     NSImage *finalImg = [[NSImage alloc] initWithSize:canvasSize];
     [finalImg addRepresentation:rep];

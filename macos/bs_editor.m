@@ -1360,8 +1360,9 @@ static NSTimer *gThumbnailTimer = nil;
     sh.shadowBlurRadius = 26.0;
     sh.shadowOffset = NSMakeSize(0, -10.0);
     [sh set];
-    [[NSColor colorWithWhite:0.0 alpha:0.02] setFill];
-    NSRectFill(dr);
+    // NSRectFill copies, so the shadow's transparent pixels would punch a hole in the canvas.
+    [[NSColor blackColor] setFill];
+    NSRectFillUsingOperation(dr, NSCompositingOperationSourceOver);
     [NSGraphicsContext restoreGraphicsState];
 
     [self drawSceneInOrigin:dr.origin scale:self.zoom includeUI:YES];
@@ -1769,6 +1770,7 @@ static NSTimer *gThumbnailTimer = nil;
     b.title = title;
     b.image = bs_sf_icon(sym, 12.5, NSFontWeightSemibold);
     b.imagePosition = NSImageLeading;
+    b.imageHugsTitle = YES;
     b.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
     b.contentTintColor = primary ? [NSColor whiteColor] : [NSColor colorWithWhite:0.88 alpha:1.0];
     b.target = self;
@@ -1816,17 +1818,17 @@ static NSTimer *gThumbnailTimer = nil;
     [top addSubview:topBorder];
 
     // Left: filename + Undo / Redo (after native traffic lights)
-    NSTextField *fileTitle = [NSTextField labelWithString:@"Lancet"];
-    fileTitle.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold];
-    fileTitle.textColor = [NSColor colorWithWhite:0.93 alpha:1.0];
-    fileTitle.frame = NSMakeRect(84, 14, 68, 18);
+    NSMutableAttributedString *fileName = [[NSMutableAttributedString alloc]
+        initWithString:@"Lancet"
+            attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold],
+                         NSForegroundColorAttributeName: [NSColor colorWithWhite:0.93 alpha:1.0]}];
+    [fileName appendAttributedString:[[NSAttributedString alloc]
+        initWithString:@".png"
+            attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular],
+                         NSForegroundColorAttributeName: [NSColor colorWithWhite:0.52 alpha:1.0]}]];
+    NSTextField *fileTitle = [NSTextField labelWithAttributedString:fileName];
+    fileTitle.frame = NSMakeRect(84, 14, 100, 18);
     [top addSubview:fileTitle];
-
-    NSTextField *fileExt = [NSTextField labelWithString:@".png"];
-    fileExt.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
-    fileExt.textColor = [NSColor colorWithWhite:0.52 alpha:1.0];
-    fileExt.frame = NSMakeRect(150, 14, 34, 18);
-    [top addSubview:fileExt];
 
     NSView *lSep = [[NSView alloc] initWithFrame:NSMakeRect(190, 14, 1, 18)];
     lSep.wantsLayer = YES;

@@ -158,6 +158,13 @@ priv fn parse_three_num(spec: str, mut a: f64, mut b: f64, mut c: f64) -> bool {
     true
 }
 
+/// Resolve a user-supplied path against the caller's working directory. The
+/// daemon runs in its own directory, so it must never see a relative path.
+pub fn absolute_path(cwd: str, path: str) -> str {
+    if path.is_empty() || path.starts_with("/") { return path.clone() }
+    std.path.normalize(std.path.join(cwd, path))
+}
+
 priv fn canonical_cmd(raw: str) -> str {
     if raw == "screen" { return "fullscreen" }
     if raw == "section" { return "area" }
@@ -454,7 +461,36 @@ pub fn main() -> u8 {
             }
         }
 
+        let cwd = ""
+        provide { std.sys.FsSys } {
+            cwd = std.sys.cwd() catch { std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("lancet: cannot read the current directory")
+                return 1
+            } }
+        }
+        req.out_path = absolute_path(cwd, req.out_path)
+        req.target_path = absolute_path(cwd, req.target_path)
         let payload = std.json.encode(req)
+
+        // Fast path: route over pure Blood Unix domain socket IPC to the already-running
+        // Lancet menu-bar daemon (skips cold AppKit + ScreenCaptureKit init and reuses
+        // the warm in-memory Blood wallpaper cache!).
+        if req.cmd != "self-shot" {
+            let ipc_res = ipc_try_call(payload)
+            if ipc_res is .Some((code, out_text)) {
+                // If the daemon process hasn't been granted Screen Recording TCC yet,
+                // transparently fall back to standalone execution (which inherits the
+                // calling terminal/host app's Screen Recording permission).
+                let tcc_declined = code != 0 && (out_text.contains("TCC") || out_text.contains("Screen Recording"))
+                if !tcc_declined {
+                    if !out_text.is_empty() {
+                        let _ = write_stdout(out_text)
+                    }
+                    return code
+                }
+            }
+        }
+
         let bytes = std.bytes.of_str(payload)
         provide { MacBridge } {
             let code = MacBridge.run_cli(bytes.view_of())

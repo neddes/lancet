@@ -77,20 +77,20 @@ static NSImage *bs_render_window_only(NSWindow *win, CGFloat scale) {
 }
 
 // ============================================================================
-// Sync ScreenCaptureKit Helpers
+// Sync ScreenCaptureKit Helpers (Zero-Poll Dispatch Semaphore Wakeup!)
 // ============================================================================
 
 static SCShareableContent *bs_cli_get_shareable(NSError **outErr) {
     __block SCShareableContent *result = nil;
     __block NSError *capErr = nil;
-    __block BOOL done = NO;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO
                                                onScreenWindowsOnly:YES
                                                  completionHandler:^(SCShareableContent * _Nullable content, NSError * _Nullable error) {
-        result = content; capErr = error; done = YES;
+        result = content; capErr = error;
+        dispatch_semaphore_signal(sem);
     }];
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:4.0];
-    while (!done && [deadline timeIntervalSinceNow] > 0) bs_cli_pump(0.02);
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)));
     if (outErr) *outErr = capErr;
     return result;
 }
@@ -98,7 +98,7 @@ static SCShareableContent *bs_cli_get_shareable(NSError **outErr) {
 static CGImageRef bs_cli_capture_filter(SCContentFilter *filter, size_t pxW, size_t pxH, BOOL ignoreShadow, NSError **outErr) {
     __block CGImageRef outCG = NULL;
     __block NSError *capErr = nil;
-    __block BOOL done = NO;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     SCStreamConfiguration *scfg = [[SCStreamConfiguration alloc] init];
     scfg.width = pxW; scfg.height = pxH; scfg.showsCursor = NO;
     scfg.ignoreShadowsSingleWindow = ignoreShadow;
@@ -106,10 +106,10 @@ static CGImageRef bs_cli_capture_filter(SCContentFilter *filter, size_t pxW, siz
                                   configuration:scfg
                               completionHandler:^(CGImageRef _Nullable image, NSError * _Nullable err) {
         if (image) outCG = CGImageRetain(image);
-        capErr = err; done = YES;
+        capErr = err;
+        dispatch_semaphore_signal(sem);
     }];
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:4.0];
-    while (!done && [deadline timeIntervalSinceNow] > 0) bs_cli_pump(0.02);
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)));
     if (outErr) *outErr = capErr;
     return outCG;
 }
@@ -221,41 +221,69 @@ static NSImage *bs_capture_full_desktop_with_windows(NSArray<NSWindow *> *openWi
     return out;
 }
 
+static void bs_cli_append_json(NSMutableString *outBuf, id obj) {
+    NSData *d = [NSJSONSerialization dataWithJSONObject:obj options:NSJSONWritingPrettyPrinted error:nil];
+    if (d) {
+        NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        if (s) {
+            [outBuf appendString:s];
+            [outBuf appendString:@"\n"];
+        }
+    }
+}
+
 static void bs_cli_print_json(id obj) {
     NSData *d = [NSJSONSerialization dataWithJSONObject:obj options:NSJSONWritingPrettyPrinted error:nil];
     if (d) { fwrite(d.bytes, 1, d.length, stdout); fputc('\n', stdout); fflush(stdout); }
 }
 
-static int32_t bs_cli_emit_image(NSImage *img, CGFloat scale, NSDictionary *req) {
+static int32_t bs_cli_emit_image(NSImage *img, CGFloat scale, NSDictionary *req, BOOL inDaemon, NSMutableString *outBuf) {
     if (!img) return 1;
     NSString *outPath = req[@"out_path"];
     BOOL wantCopy = [req[@"copy"] boolValue];
     BOOL wantOpen = [req[@"open_editor"] boolValue];
     BOOL wantJson = [req[@"json_out"] boolValue];
 
-    if (wantCopy) bs_app_copy_image_to_clipboard(img, scale);
+    if (wantCopy) {
+        if ([NSThread isMainThread]) {
+            bs_app_copy_image_to_clipboard(img, scale);
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), ^{
+                bs_app_copy_image_to_clipboard(img, scale);
+            });
+        }
+    }
 
     NSString *savedPath = nil;
     if (outPath.length > 0) {
         savedPath = bs_app_save_image_to_disk(img, scale, outPath);
-        if (!savedPath) { fprintf(stderr, "lancet: failed to write %s\n", outPath.UTF8String); return 1; }
+        if (!savedPath) {
+            [outBuf appendFormat:@"lancet: failed to write %@\n", outPath];
+            return 1;
+        }
     } else if (!wantCopy && !wantOpen) {
         savedPath = bs_app_save_image_to_disk(img, scale, nil);
     }
 
     if (wantJson) {
-        bs_cli_print_json(@{
+        bs_cli_append_json(outBuf, @{
             @"ok": @YES, @"path": savedPath ?: @"", @"copied": @(wantCopy),
             @"width_pt": @(llround(img.size.width)), @"height_pt": @(llround(img.size.height)), @"scale": @(scale)
         });
     } else if (savedPath.length > 0) {
-        printf("%s\n", savedPath.UTF8String); fflush(stdout);
+        [outBuf appendFormat:@"%@\n", savedPath];
     }
 
     if (wantOpen) {
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-        bs_editor_open_image(img, scale);
-        [NSApp run];
+        if (inDaemon) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                bs_editor_open_image(img, scale);
+            });
+        } else {
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+            bs_editor_open_image(img, scale);
+            [NSApp run];
+        }
     }
     return 0;
 }
@@ -278,13 +306,13 @@ static NSData *bs_rgba_from_cg(CGImageRef img, uint32_t *outW, uint32_t *outH) {
     return buf;
 }
 
-static int32_t bs_cli_run_scrolling(NSDictionary *req) {
+static int32_t bs_cli_run_scrolling(NSDictionary *req, BOOL inDaemon, NSMutableString *outBuf) {
     NSError *err = nil;
     SCShareableContent *content = bs_cli_get_shareable(&err);
     SCDisplay *disp = content.displays.firstObject;
     if (!disp) {
-        fprintf(stderr, "lancet: scrolling capture needs Screen Recording permission (%s)\n",
-                err.localizedDescription.UTF8String ?: "no display");
+        [outBuf appendFormat:@"lancet: scrolling capture needs Screen Recording permission (%@)\n",
+                err.localizedDescription ?: @"no display"];
         return 1;
     }
 
@@ -311,7 +339,7 @@ static int32_t bs_cli_run_scrolling(NSDictionary *req) {
             best = w; break;
         }
         if (!best) {
-            fprintf(stderr, "lancet: no matching window found for scrolling capture\n");
+            [outBuf appendString:@"lancet: no matching window found for scrolling capture\n"];
             return 1;
         }
         // Inset slightly below titlebar so sticky window chrome doesn't confuse overlap stitching
@@ -372,11 +400,11 @@ static int32_t bs_cli_run_scrolling(NSDictionary *req) {
         int32_t delta = (int32_t)fmax(140, fmin(420, cgRegion.size.height * 0.45));
         CGEventRef scrEv = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, -delta);
         if (scrEv) { CGEventSetLocation(scrEv, center); CGEventPost(kCGHIDEventTap, scrEv); CFRelease(scrEv); }
-        bs_cli_pump(delaySec);
+        [NSThread sleepForTimeInterval:delaySec];
     }
 
     if (!stitched || widthPx == 0 || totalH == 0) {
-        fprintf(stderr, "lancet: scrolling capture produced no frames\n");
+        [outBuf appendString:@"lancet: scrolling capture produced no frames\n"];
         return 1;
     }
 
@@ -388,14 +416,14 @@ static int32_t bs_cli_run_scrolling(NSDictionary *req) {
     NSImage *img = finalCG ? [[NSImage alloc] initWithCGImage:finalCG size:CGSizeMake(widthPx / sc, totalH / sc)] : nil;
     if (finalCG) CGImageRelease(finalCG);
     CGDataProviderRelease(prov); CGColorSpaceRelease(cs);
-    return bs_cli_emit_image(img, sc, req);
+    return bs_cli_emit_image(img, sc, req, inDaemon, outBuf);
 }
 
 // ============================================================================
 // OCR Command
 // ============================================================================
 
-static int32_t bs_cli_run_ocr_on_cgimage(CGImageRef cgImg, BOOL wantCopy, BOOL wantJson) {
+static int32_t bs_cli_run_ocr_on_cgimage(CGImageRef cgImg, BOOL wantCopy, BOOL wantJson, NSMutableString *outBuf) {
     if (!cgImg) return 1;
     VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:cgImg options:@{}];
     NSMutableArray<NSString *> *qrs = [NSMutableArray array];
@@ -418,12 +446,16 @@ static int32_t bs_cli_run_ocr_on_cgimage(CGImageRef cgImg, BOOL wantCopy, BOOL w
 
     NSString *joined = qrs.count > 0 ? [qrs componentsJoinedByString:@"\n"] : [lines componentsJoinedByString:@"\n"];
     if (wantCopy && joined.length > 0) {
-        NSPasteboard *pb = [NSPasteboard generalPasteboard];
-        [pb clearContents];
-        [pb setString:joined forType:NSPasteboardTypeString];
+        void (^copyBlock)(void) = ^{
+            NSPasteboard *pb = [NSPasteboard generalPasteboard];
+            [pb clearContents];
+            [pb setString:joined forType:NSPasteboardTypeString];
+        };
+        if ([NSThread isMainThread]) copyBlock();
+        else dispatch_sync(dispatch_get_main_queue(), copyBlock);
     }
-    if (wantJson) bs_cli_print_json(@{@"qr": qrs, @"text": lines, @"combined": joined ?: @""});
-    else if (joined.length > 0) { printf("%s\n", joined.UTF8String); fflush(stdout); }
+    if (wantJson) bs_cli_append_json(outBuf, @{@"qr": qrs, @"text": lines, @"combined": joined ?: @""});
+    else if (joined.length > 0) [outBuf appendFormat:@"%@\n", joined];
     return 0;
 }
 
@@ -565,38 +597,29 @@ static CGImageRef bs_cli_capture_display_with_fallback(CGFloat *outScale, NSErro
 }
 
 // ============================================================================
-// Main CLI Entry Point (Called from Blood src/main.blood)
+// Shared CLI Command Executor (Standalone & Live Daemon Unix Socket IPC!)
 // ============================================================================
 
-int32_t bs_mac_run_cli(const uint8_t *req_json_ptr, size_t req_json_len) {
-    @autoreleasepool {
-        NSData *data = [NSData dataWithBytes:req_json_ptr length:req_json_len];
-        NSDictionary *req = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if (![req isKindOfClass:[NSDictionary class]]) {
-            fprintf(stderr, "lancet: invalid cli request\n");
-            return 1;
-        }
+static int32_t bs_cli_execute_dict(NSDictionary *req, BOOL inDaemon, NSMutableString *outBuf) {
+    NSString *cmd = req[@"cmd"] ?: @"";
+    BOOL wantJson = [req[@"json_out"] boolValue];
+    NSString *bgOverride = req[@"bg_override"];
+    BSAppSettings *cfg = [BSAppSettings shared];
+    NSString *savedBg = cfg.windowBg;
+    if (bgOverride.length > 0) cfg.windowBg = bgOverride;
 
-        [NSApplication sharedApplication];
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        [NSApp finishLaunching];
-
-        NSString *cmd = req[@"cmd"] ?: @"";
-        BOOL wantJson = [req[@"json_out"] boolValue];
-        NSString *bgOverride = req[@"bg_override"];
-        if (bgOverride.length > 0) [BSAppSettings shared].windowBg = bgOverride;
-
-        if ([cmd isEqualToString:@"self-shot"]) return bs_cli_self_shot(req[@"target_path"], wantJson);
-        if ([cmd isEqualToString:@"scrolling"]) return bs_cli_run_scrolling(req);
-
-        if ([cmd isEqualToString:@"annotate"]) {
-            NSString *path = req[@"target_path"];
-            NSImage *src = path.length > 0 ? [[NSImage alloc] initWithContentsOfFile:path] : nil;
-            if (!src || src.size.width <= 0 || src.size.height <= 0) {
-                fprintf(stderr, "lancet: annotate requires a valid input image path (got '%s')\n",
-                        path ? path.UTF8String : "");
-                return 1;
-            }
+    int32_t rc = 1;
+    if ([cmd isEqualToString:@"self-shot"]) {
+        rc = bs_cli_self_shot(req[@"target_path"], wantJson);
+    } else if ([cmd isEqualToString:@"scrolling"]) {
+        rc = bs_cli_run_scrolling(req, inDaemon, outBuf);
+    } else if ([cmd isEqualToString:@"annotate"]) {
+        NSString *path = req[@"target_path"];
+        NSImage *src = path.length > 0 ? [[NSImage alloc] initWithContentsOfFile:path] : nil;
+        if (!src || src.size.width <= 0 || src.size.height <= 0) {
+            [outBuf appendFormat:@"lancet: annotate requires a valid input image path (got '%@')\n", path ?: @""];
+            rc = 1;
+        } else {
             CGFloat sc = 1.0;
             for (NSImageRep *rep in src.representations) {
                 if (rep.pixelsWide > 0 && src.size.width > 0) {
@@ -605,31 +628,42 @@ int32_t bs_mac_run_cli(const uint8_t *req_json_ptr, size_t req_json_len) {
                 }
             }
             NSImage *annotated = bs_editor_render_headless_annotations(src, sc, req);
-            return bs_cli_emit_image(annotated, sc, req);
+            rc = bs_cli_emit_image(annotated, sc, req, inDaemon, outBuf);
         }
-
-        if ([cmd isEqualToString:@"prefs"]) {
+    } else if ([cmd isEqualToString:@"prefs"]) {
+        NSInteger tab = [req[@"prefs_tab"] integerValue];
+        if (inDaemon) {
+            dispatch_async(dispatch_get_main_queue(), ^{ bs_prefs_show(tab); });
+        } else {
             [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-            bs_prefs_show([req[@"prefs_tab"] integerValue]);
+            bs_prefs_show(tab);
             [NSApp run];
-            return 0;
         }
-
-        if ([cmd isEqualToString:@"open"]) {
-            NSString *path = req[@"target_path"];
-            NSImage *img = path.length > 0 ? [[NSImage alloc] initWithContentsOfFile:path] : nil;
-            if (!img) { fprintf(stderr, "lancet: cannot open image: %s\n", path ? path.UTF8String : "(empty)"); return 1; }
-            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        rc = 0;
+    } else if ([cmd isEqualToString:@"open"]) {
+        NSString *path = req[@"target_path"];
+        NSImage *img = path.length > 0 ? [[NSImage alloc] initWithContentsOfFile:path] : nil;
+        if (!img) {
+            [outBuf appendFormat:@"lancet: cannot open image: %@\n", path ?: @"(empty)"];
+            rc = 1;
+        } else {
             CGFloat sc = [NSScreen mainScreen] ? [NSScreen mainScreen].backingScaleFactor : 2.0;
-            bs_editor_open_image(img, sc);
-            [NSApp run];
-            return 0;
+            if (inDaemon) {
+                dispatch_async(dispatch_get_main_queue(), ^{ bs_editor_open_image(img, sc); });
+            } else {
+                [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+                bs_editor_open_image(img, sc);
+                [NSApp run];
+            }
+            rc = 0;
         }
-
-        if ([cmd isEqualToString:@"windows"]) {
-            NSError *err = nil;
-            SCShareableContent *content = bs_cli_get_shareable(&err);
-            if (!content) { fprintf(stderr, "lancet: ScreenCaptureKit error: %s\n", err.localizedDescription.UTF8String); return 1; }
+    } else if ([cmd isEqualToString:@"windows"]) {
+        NSError *err = nil;
+        SCShareableContent *content = bs_cli_get_shareable(&err);
+        if (!content) {
+            [outBuf appendFormat:@"lancet: ScreenCaptureKit error: %@\n", err.localizedDescription ?: @"no windows"];
+            rc = 1;
+        } else {
             NSMutableArray *list = [NSMutableArray array];
             for (SCWindow *w in content.windows) {
                 if (w.windowLayer != 0 || !w.isOnScreen) continue;
@@ -641,74 +675,99 @@ int32_t bs_mac_run_cli(const uint8_t *req_json_ptr, size_t req_json_len) {
                     @"h": @(llround(w.frame.size.height)),
                 }];
             }
-            if (wantJson) bs_cli_print_json(list);
-            else {
-                for (NSDictionary *d in list) {
-                    printf("%6u  %-22s  %4ldx%-4ld  %s\n",
-                           [d[@"id"] unsignedIntValue], [d[@"app"] UTF8String],
-                           [d[@"w"] longValue], [d[@"h"] longValue], [d[@"title"] UTF8String]);
-                }
-                fflush(stdout);
-            }
-            return 0;
-        }
-
-        if ([cmd isEqualToString:@"ocr"]) {
-            NSString *path = req[@"target_path"];
-            if (path.length > 0) {
-                NSImage *img = [[NSImage alloc] initWithContentsOfFile:path];
-                CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
-                if (!cg) { fprintf(stderr, "lancet: cannot read image %s\n", path.UTF8String); return 1; }
-                return bs_cli_run_ocr_on_cgimage(cg, [req[@"copy"] boolValue], wantJson);
-            }
-            NSError *err = nil;
-            CGFloat sc = 2.0;
-            CGImageRef cg = bs_cli_capture_display_with_fallback(&sc, &err);
-            if (!cg) { fprintf(stderr, "lancet: capture failed: %s\n", err.localizedDescription.UTF8String ?: "no display"); return 1; }
-            CGImageRef target = cg;
-            if ([req[@"has_rect"] boolValue]) {
-                CGImageRef sub = CGImageCreateWithImageInRect(cg, CGRectMake([req[@"rx"] doubleValue] * sc, [req[@"ry"] doubleValue] * sc,
-                                                                             [req[@"rw"] doubleValue] * sc, [req[@"rh"] doubleValue] * sc));
-                if (sub) { CGImageRelease(cg); target = sub; }
-            }
-            int32_t rc = bs_cli_run_ocr_on_cgimage(target, [req[@"copy"] boolValue], wantJson);
-            CGImageRelease(target);
-            return rc;
-        }
-
-        if ([cmd isEqualToString:@"fullscreen"] || [cmd isEqualToString:@"area"]) {
-            if ([cmd isEqualToString:@"area"] && ![req[@"has_rect"] boolValue]) {
-                __block NSImage *picked = nil; __block CGFloat pickedScale = 2.0; __block BOOL done = NO;
-                bs_capture_area_for_callback(^(NSImage *img, CGFloat sc) { picked = img; pickedScale = sc; done = YES; });
-                while (!done) bs_cli_pump(0.03);
-                return bs_cli_emit_image(picked, pickedScale, req);
-            }
-            NSError *err = nil;
-            CGFloat sc = 2.0;
-            CGImageRef cg = bs_cli_capture_display_with_fallback(&sc, &err);
-            if (!cg) { fprintf(stderr, "lancet: capture failed: %s\n", err.localizedDescription.UTF8String ?: "no display"); return 1; }
-            if ([req[@"has_rect"] boolValue]) {
-                CGImageRef sub = CGImageCreateWithImageInRect(cg, CGRectMake([req[@"rx"] doubleValue] * sc, [req[@"ry"] doubleValue] * sc,
-                                                                             [req[@"rw"] doubleValue] * sc, [req[@"rh"] doubleValue] * sc));
-                CGImageRelease(cg); cg = sub;
-            }
-            if (!cg) return 1;
-            NSImage *img = nil;
-            BSAppSettings *cfg = [BSAppSettings shared];
-            if ([cmd isEqualToString:@"fullscreen"] && ![req[@"has_rect"] boolValue] &&
-                ([cfg.windowBg isEqualToString:@"wallpaper"] || [cfg.windowBg isEqualToString:@"solid"])) {
-                img = bs_capture_compose_window_cg(cg, sc, [NSScreen mainScreen]);
+            if (wantJson) {
+                bs_cli_append_json(outBuf, list);
             } else {
-                img = [[NSImage alloc] initWithCGImage:cg size:CGSizeMake(CGImageGetWidth(cg) / sc, CGImageGetHeight(cg) / sc)];
+                for (NSDictionary *d in list) {
+                    [outBuf appendFormat:@"%6u  %-22s  %4ldx%-4ld  %@\n",
+                           [d[@"id"] unsignedIntValue], [d[@"app"] UTF8String],
+                           [d[@"w"] longValue], [d[@"h"] longValue], d[@"title"]];
+                }
             }
-            CGImageRelease(cg);
-            return bs_cli_emit_image(img, sc, req);
+            rc = 0;
         }
-
-        if ([cmd isEqualToString:@"window"]) {
+    } else if ([cmd isEqualToString:@"ocr"]) {
+        NSString *path = req[@"target_path"];
+        if (path.length > 0) {
+            NSImage *img = [[NSImage alloc] initWithContentsOfFile:path];
+            CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+            if (!cg) {
+                [outBuf appendFormat:@"lancet: cannot read image %@\n", path];
+                rc = 1;
+            } else {
+                rc = bs_cli_run_ocr_on_cgimage(cg, [req[@"copy"] boolValue], wantJson, outBuf);
+            }
+        } else {
             NSError *err = nil;
-            SCShareableContent *content = bs_cli_get_shareable(&err);
-            if (!content) { fprintf(stderr, "lancet: %s\n", err.localizedDescription.UTF8String ?: "no windows"); return 1; }
+            CGFloat sc = 2.0;
+            CGImageRef cg = bs_cli_capture_display_with_fallback(&sc, &err);
+            if (!cg) {
+                [outBuf appendFormat:@"lancet: capture failed: %@\n", err.localizedDescription ?: @"no display"];
+                rc = 1;
+            } else {
+                CGImageRef target = cg;
+                if ([req[@"has_rect"] boolValue]) {
+                    CGImageRef sub = CGImageCreateWithImageInRect(cg, CGRectMake([req[@"rx"] doubleValue] * sc, [req[@"ry"] doubleValue] * sc,
+                                                                                 [req[@"rw"] doubleValue] * sc, [req[@"rh"] doubleValue] * sc));
+                    if (sub) { CGImageRelease(cg); target = sub; }
+                }
+                rc = bs_cli_run_ocr_on_cgimage(target, [req[@"copy"] boolValue], wantJson, outBuf);
+                CGImageRelease(target);
+            }
+        }
+    } else if ([cmd isEqualToString:@"fullscreen"] || [cmd isEqualToString:@"area"]) {
+        if ([cmd isEqualToString:@"area"] && ![req[@"has_rect"] boolValue]) {
+            __block NSImage *picked = nil; __block CGFloat pickedScale = 2.0;
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            void (^startPick)(void) = ^{
+                bs_capture_area_for_callback(^(NSImage *img, CGFloat sc) {
+                    picked = img; pickedScale = sc;
+                    dispatch_semaphore_signal(sem);
+                });
+            };
+            if ([NSThread isMainThread]) {
+                startPick();
+                while (dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) != 0) bs_cli_pump(0.02);
+            } else {
+                dispatch_async(dispatch_get_main_queue(), startPick);
+                dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+            }
+            rc = bs_cli_emit_image(picked, pickedScale, req, inDaemon, outBuf);
+        } else {
+            NSError *err = nil;
+            CGFloat sc = 2.0;
+            CGImageRef cg = bs_cli_capture_display_with_fallback(&sc, &err);
+            if (!cg) {
+                [outBuf appendFormat:@"lancet: capture failed: %@\n", err.localizedDescription ?: @"no display"];
+                rc = 1;
+            } else {
+                if ([req[@"has_rect"] boolValue]) {
+                    CGImageRef sub = CGImageCreateWithImageInRect(cg, CGRectMake([req[@"rx"] doubleValue] * sc, [req[@"ry"] doubleValue] * sc,
+                                                                                 [req[@"rw"] doubleValue] * sc, [req[@"rh"] doubleValue] * sc));
+                    CGImageRelease(cg); cg = sub;
+                }
+                if (!cg) {
+                    rc = 1;
+                } else {
+                    NSImage *img = nil;
+                    if ([cmd isEqualToString:@"fullscreen"] && ![req[@"has_rect"] boolValue] &&
+                        ([cfg.windowBg isEqualToString:@"wallpaper"] || [cfg.windowBg isEqualToString:@"solid"])) {
+                        img = bs_capture_compose_window_cg(cg, sc, [NSScreen mainScreen]);
+                    } else {
+                        img = [[NSImage alloc] initWithCGImage:cg size:CGSizeMake(CGImageGetWidth(cg) / sc, CGImageGetHeight(cg) / sc)];
+                    }
+                    CGImageRelease(cg);
+                    rc = bs_cli_emit_image(img, sc, req, inDaemon, outBuf);
+                }
+            }
+        }
+    } else if ([cmd isEqualToString:@"window"]) {
+        NSError *err = nil;
+        SCShareableContent *content = bs_cli_get_shareable(&err);
+        if (!content) {
+            [outBuf appendFormat:@"lancet: %@\n", err.localizedDescription ?: @"no windows"];
+            rc = 1;
+        } else {
             uint32_t wantID = [req[@"window_id"] unsignedIntValue];
             NSString *appF = [req[@"app_filter"] lowercaseString];
             NSString *titleF = [req[@"title_filter"] lowercaseString];
@@ -723,19 +782,77 @@ int32_t bs_mac_run_cli(const uint8_t *req_json_ptr, size_t req_json_len) {
                 if (appF.length == 0 && titleF.length == 0 && w.owningApplication.processID == myPID) continue;
                 best = w; break;
             }
-            if (!best) { fprintf(stderr, "lancet: no matching window found\n"); return 1; }
-            CGFloat sc = [NSScreen mainScreen] ? [NSScreen mainScreen].backingScaleFactor : 2.0;
-            NSString *bg = [BSAppSettings shared].windowBg ?: @"wallpaper";
-            SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:best];
-            CGImageRef cg = bs_cli_capture_filter(filter, (size_t)llround(best.frame.size.width * sc),
-                                                  (size_t)llround(best.frame.size.height * sc), ![bg isEqualToString:@"transparent"], &err);
-            if (!cg) { fprintf(stderr, "lancet: window capture failed: %s\n", err.localizedDescription.UTF8String); return 1; }
-            NSImage *composed = bs_capture_compose_window_cg(cg, sc, [NSScreen mainScreen]);
-            CGImageRelease(cg);
-            return bs_cli_emit_image(composed, sc, req);
+            if (!best) {
+                [outBuf appendString:@"lancet: no matching window found\n"];
+                rc = 1;
+            } else {
+                CGFloat sc = [NSScreen mainScreen] ? [NSScreen mainScreen].backingScaleFactor : 2.0;
+                NSString *bg = cfg.windowBg ?: @"wallpaper";
+                SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:best];
+                CGImageRef cg = bs_cli_capture_filter(filter, (size_t)llround(best.frame.size.width * sc),
+                                                      (size_t)llround(best.frame.size.height * sc), ![bg isEqualToString:@"transparent"], &err);
+                if (!cg) {
+                    [outBuf appendFormat:@"lancet: window capture failed: %@\n", err.localizedDescription ?: @"error"];
+                    rc = 1;
+                } else {
+                    NSImage *composed = bs_capture_compose_window_cg(cg, sc, [NSScreen mainScreen]);
+                    CGImageRelease(cg);
+                    rc = bs_cli_emit_image(composed, sc, req, inDaemon, outBuf);
+                }
+            }
         }
+    } else {
+        [outBuf appendFormat:@"lancet: unknown command '%@' (run 'lancet help')\n", cmd];
+        rc = 1;
+    }
 
-        fprintf(stderr, "lancet: unknown command '%s' (run 'lancet help')\n", cmd.UTF8String);
-        return 1;
+    if (bgOverride.length > 0) cfg.windowBg = savedBg;
+    return rc;
+}
+
+int32_t bs_mac_handle_daemon_cli(const uint8_t *req_json_ptr, size_t req_json_len,
+                                 uint8_t *out_ptr, size_t out_cap, uint64_t *out_len) {
+    if (out_len) *out_len = 0;
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytes:req_json_ptr length:req_json_len];
+        NSDictionary *req = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![req isKindOfClass:[NSDictionary class]]) {
+            const char *msg = "lancet: invalid ipc request\n";
+            size_t n = MIN(strlen(msg), out_cap);
+            if (out_ptr && n > 0) memcpy(out_ptr, msg, n);
+            if (out_len) *out_len = (uint64_t)n;
+            return 1;
+        }
+        NSMutableString *outBuf = [NSMutableString string];
+        int32_t rc = bs_cli_execute_dict(req, YES, outBuf);
+        NSData *utf8 = [outBuf dataUsingEncoding:NSUTF8StringEncoding];
+        size_t n = MIN((size_t)utf8.length, out_cap);
+        if (out_ptr && n > 0) memcpy(out_ptr, utf8.bytes, n);
+        if (out_len) *out_len = (uint64_t)n;
+        return rc;
+    }
+}
+
+int32_t bs_mac_run_cli(const uint8_t *req_json_ptr, size_t req_json_len) {
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytes:req_json_ptr length:req_json_len];
+        NSDictionary *req = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![req isKindOfClass:[NSDictionary class]]) {
+            fprintf(stderr, "lancet: invalid cli request\n");
+            return 1;
+        }
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp finishLaunching];
+
+        NSMutableString *outBuf = [NSMutableString string];
+        int32_t rc = bs_cli_execute_dict(req, NO, outBuf);
+        if (outBuf.length > 0) {
+            NSData *utf8 = [outBuf dataUsingEncoding:NSUTF8StringEncoding];
+            FILE *stream = (rc == 0) ? stdout : stderr;
+            fwrite(utf8.bytes, 1, utf8.length, stream);
+            fflush(stream);
+        }
+        return rc;
     }
 }

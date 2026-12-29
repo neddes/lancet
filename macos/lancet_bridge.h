@@ -3,6 +3,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
+#import <ImageIO/ImageIO.h>
 #include <stdint.h>
 #include <stddef.h>
 
@@ -36,9 +37,38 @@ extern uint64_t bs_core_format_hex(uint8_t r, uint8_t g, uint8_t b, uint8_t *out
 extern int32_t bs_core_decide_escape(int32_t is_editing_text, int32_t is_cropping, int32_t esc_copies);
 extern double bs_core_compute_fit_zoom(double img_w, double img_h, double view_w, double view_h);
 
-// Blood -> macOS entry
+// Pure Blood Fast PNG Encoder (src/png.blood)
+extern uint64_t bs_core_encode_png_to_file(const uint8_t *pixels, size_t pixels_len,
+                                           uint32_t width, uint32_t height,
+                                           uint32_t scale, uint8_t level,
+                                           const uint8_t *path_ptr, size_t path_len);
+extern uint64_t bs_core_encode_png_buf(const uint8_t *pixels, size_t pixels_len,
+                                       uint32_t width, uint32_t height,
+                                       uint32_t scale, uint8_t level,
+                                       uint8_t *out, size_t out_len);
+
+// Pure Blood Wallpaper Cache & Rounded Window Compositor (src/wallpaper.blood)
+extern uint64_t bs_core_wp_cache_init(void);
+extern int32_t bs_core_wp_cache_matches(uint64_t handle, const uint8_t *path_ptr, size_t path_len);
+extern int32_t bs_core_wp_cache_set(uint64_t handle, const uint8_t *path_ptr, size_t path_len,
+                                    uint32_t width, uint32_t height,
+                                    const uint8_t *rgba, size_t rgba_len);
+extern int32_t bs_core_wp_compose(uint64_t handle,
+                                  int32_t use_solid, uint8_t solid_r, uint8_t solid_g, uint8_t solid_b,
+                                  const uint8_t *win_rgba, size_t win_len,
+                                  uint32_t win_w, uint32_t win_h,
+                                  uint32_t pad_x, uint32_t pad_y, uint32_t radius,
+                                  uint8_t *out_rgba, size_t out_len);
+
+// Pure Blood Unix Domain Socket Daemon IPC (src/ipc.blood)
+extern int32_t bs_core_ipc_serve(void);
+extern void bs_core_ipc_cleanup(void);
+
+// Blood -> macOS entry & daemon IPC
 int32_t bs_mac_run_app(void);
 int32_t bs_mac_run_cli(const uint8_t *req_json_ptr, size_t req_json_len);
+int32_t bs_mac_handle_daemon_cli(const uint8_t *req_json_ptr, size_t req_json_len,
+                                 uint8_t *out_ptr, size_t out_cap, uint64_t *out_len);
 
 // ===== Shared ObjC Settings & App Types =====
 

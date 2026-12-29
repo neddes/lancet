@@ -240,19 +240,45 @@ static NSBitmapImageRep *bs_bitmap_rep_from_image(NSImage *image, CGFloat scale,
     return rep;
 }
 
+static NSData *bs_encode_png_blood(NSBitmapImageRep *rep, CGFloat backingScale) {
+    if (!rep) return nil;
+    const uint8_t *px = rep.bitmapData;
+    uint32_t w = (uint32_t)rep.pixelsWide;
+    uint32_t h = (uint32_t)rep.pixelsHigh;
+    size_t pxLen = (size_t)rep.bytesPerRow * (size_t)h;
+    if (!px || w == 0 || h == 0 || pxLen < (size_t)w * (size_t)h * 4) return nil;
+    uint32_t scaleInt = (uint32_t)MAX(1, llround(backingScale));
+    size_t cap = (size_t)w * (size_t)h * 4 + 65536;
+    NSMutableData *buf = [NSMutableData dataWithLength:cap];
+    uint64_t written = bs_core_encode_png_buf(px, pxLen, w, h, scaleInt, 1,
+                                              (uint8_t *)buf.mutableBytes, cap);
+    if (written > 0 && written <= cap) {
+        buf.length = (NSUInteger)written;
+        return buf;
+    }
+    return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+}
+
 BOOL bs_app_copy_image_to_clipboard(NSImage *image, CGFloat backingScale) {
     if (!image) return NO;
     BSAppSettings *cfg = [BSAppSettings shared];
     BOOL downscale = !cfg.copyAsRetina;
     NSBitmapImageRep *rep = bs_bitmap_rep_from_image(image, backingScale, downscale);
     if (!rep) return NO;
-    NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-    NSData *tiff = [rep TIFFRepresentation];
+    CGFloat effScale = downscale ? 1.0 : fmax(1.0, backingScale);
+    NSData *png = bs_encode_png_blood(rep, effScale);
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     [pb clearContents];
-    if (png) [pb setData:png forType:NSPasteboardTypePNG];
-    if (tiff) [pb setData:tiff forType:NSPasteboardTypeTIFF];
-    return (png != nil || tiff != nil);
+    if (png) {
+        [pb setData:png forType:NSPasteboardTypePNG];
+        return YES;
+    }
+    NSData *tiff = [rep TIFFRepresentation];
+    if (tiff) {
+        [pb setData:tiff forType:NSPasteboardTypeTIFF];
+        return YES;
+    }
+    return NO;
 }
 
 NSString *bs_app_save_image_to_disk(NSImage *image, CGFloat backingScale, NSString *optionalPath) {
@@ -266,42 +292,12 @@ NSString *bs_app_save_image_to_disk(NSImage *image, CGFloat backingScale, NSStri
         NSString *ext = optionalPath.pathExtension.lowercaseString;
         useJpeg = ([ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"]);
     } else if ([cfg.saveFormat isEqualToString:@"auto"]) {
-        // Ask Blood core engine whether JPEG or PNG is optimal for this image!
         const uint8_t *px = rep.bitmapData;
         size_t len = (size_t)(rep.bytesPerRow * rep.pixelsHigh);
         if (px && len > 0) {
             useJpeg = (bs_core_should_use_jpeg(px, len, (uint32_t)rep.pixelsWide, (uint32_t)rep.pixelsHigh) != 0);
         }
     }
-
-    NSData *outData = nil;
-    if (useJpeg) {
-        // Composite onto white before JPEG encoding
-        NSBitmapImageRep *opaque = [[NSBitmapImageRep alloc]
-            initWithBitmapDataPlanes:NULL
-                          pixelsWide:rep.pixelsWide
-                          pixelsHigh:rep.pixelsHigh
-                       bitsPerSample:8
-                     samplesPerPixel:4
-                            hasAlpha:YES
-                            isPlanar:NO
-                      colorSpaceName:NSCalibratedRGBColorSpace
-                         bytesPerRow:rep.pixelsWide * 4
-                        bitsPerPixel:32];
-        opaque.size = rep.size;
-        [NSGraphicsContext saveGraphicsState];
-        [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:opaque]];
-        [[NSColor whiteColor] setFill];
-        NSRectFill(NSMakeRect(0, 0, rep.size.width, rep.size.height));
-        [rep drawInRect:NSMakeRect(0, 0, rep.size.width, rep.size.height)];
-        [NSGraphicsContext restoreGraphicsState];
-        double q = fmax(0.4, fmin(1.0, cfg.jpegQuality / 100.0));
-        outData = [opaque representationUsingType:NSBitmapImageFileTypeJPEG
-                                       properties:@{NSImageCompressionFactor: @(q)}];
-    } else {
-        outData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-    }
-    if (!outData) return nil;
 
     NSString *destPath = optionalPath;
     if (!destPath) {
@@ -323,6 +319,48 @@ NSString *bs_app_save_image_to_disk(NSImage *image, CGFloat backingScale, NSStri
                         [NSString stringWithFormat:@"Lancet %@ (%d).%@", [df stringFromDate:[NSDate date]], suffix++, ext]];
         }
     }
+
+    if (!useJpeg) {
+        // Pure Blood Fast PNG Encoder + atomic write (src/png.blood)
+        const uint8_t *px = rep.bitmapData;
+        uint32_t w = (uint32_t)rep.pixelsWide;
+        uint32_t h = (uint32_t)rep.pixelsHigh;
+        size_t pxLen = (size_t)rep.bytesPerRow * (size_t)h;
+        uint32_t scaleInt = (uint32_t)MAX(1, llround(cfg.downscaleRetina ? 1.0 : fmax(1.0, backingScale)));
+        NSData *pathData = [destPath dataUsingEncoding:NSUTF8StringEncoding];
+        if (px && pathData.length > 0 && pxLen >= (size_t)w * (size_t)h * 4) {
+            uint64_t written = bs_core_encode_png_to_file(
+                px, pxLen, w, h, scaleInt, 1,
+                (const uint8_t *)pathData.bytes, (size_t)pathData.length);
+            if (written > 0) return destPath;
+        }
+    }
+
+    NSData *outData = nil;
+    if (useJpeg) {
+        // Fast hardware-accelerated JPEG encode via ImageIO
+        CGImageRef cg = rep.CGImage;
+        if (cg) {
+            NSMutableData *jpgData = [NSMutableData data];
+            CGImageDestinationRef dst = CGImageDestinationCreateWithData(
+                (__bridge CFMutableDataRef)jpgData, (__bridge CFStringRef)UTTypeJPEG.identifier, 1, NULL);
+            if (dst) {
+                double q = fmax(0.4, fmin(1.0, cfg.jpegQuality / 100.0));
+                NSDictionary *props = @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(q)};
+                CGImageDestinationAddImage(dst, cg, (__bridge CFDictionaryRef)props);
+                if (CGImageDestinationFinalize(dst)) outData = jpgData;
+                CFRelease(dst);
+            }
+        }
+        if (!outData) {
+            double q = fmax(0.4, fmin(1.0, cfg.jpegQuality / 100.0));
+            outData = [rep representationUsingType:NSBitmapImageFileTypeJPEG
+                                        properties:@{NSImageCompressionFactor: @(q)}];
+        }
+    } else {
+        outData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    }
+    if (!outData) return nil;
 
     NSError *err = nil;
     if ([outData writeToFile:destPath options:NSDataWritingAtomic error:&err]) {
@@ -687,6 +725,15 @@ static NSImage *bs_create_menubar_icon(void) {
     self.statusItem.menu = self.statusMenu;
 
     bs_app_register_hotkeys();
+
+    // Start pure Blood Unix domain socket IPC server for sub-millisecond CLI routing
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        bs_core_ipc_serve();
+    });
+}
+
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    bs_core_ipc_cleanup();
 }
 
 - (NSMenuItem *)makeItem:(NSString *)title

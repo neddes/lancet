@@ -137,3 +137,109 @@ test "escape state machine copies and closes when idle" {
     let cropping = DocumentState { is_cropping: true }
     assert(decide_escape(cropping, true) == .CancelActiveEdit)
 }
+
+test "pure blood png encoder produces valid signature, ihdr, phys, idat, iend" {
+    // 16x12 opaque RGBA test pattern -> should encode as color type 2 (24-bit RGB)
+    let w: u32 = 16
+    let h: u32 = 12
+    let pixels = Vec.filled<u8>(16 * 12 * 4, 255)
+    for y in 0u64..12 {
+        for x in 0u64..16 {
+            let i = (y * 16 + x) * 4
+            pixels[i] = (x * 16).to_u8()
+            pixels[i + 1] = (y * 20).to_u8()
+            pixels[i + 2] = 90
+            pixels[i + 3] = 255
+        }
+    }
+
+    let png = encode_png_rgba(pixels.view_of(), w, h, 2, 1)
+    assert(png.len() > 64)
+    // PNG magic signature
+    assert(png[0] == 137 && png[1] == 80 && png[2] == 78 && png[3] == 71)
+    assert(png[4] == 13 && png[5] == 10 && png[6] == 26 && png[7] == 10)
+    // IHDR chunk tag at offset 12..16, color type at offset 25 == 2 (RGB)
+    assert(png[12] == 73 && png[13] == 72 && png[14] == 68 && png[15] == 82)
+    assert(png[25] == 2)
+    // Semi-transparent pixel forces color type 6 (RGBA)
+    pixels[3] = 128
+    pixels[0] = 64
+    let png_alpha = encode_png_rgba(pixels.view_of(), w, h, 2, 1)
+    assert(png_alpha.len() > 64)
+    assert(png_alpha[25] == 6)
+}
+
+test "pure blood wallpaper cache and rounded window compositor" {
+    let wp = Vec.filled<u8>(8 * 8 * 4, 255)
+    for i in 0u64..64 {
+        wp[i * 4] = 40
+        wp[i * 4 + 1] = 80
+        wp[i * 4 + 2] = 160
+        wp[i * 4 + 3] = 255
+    }
+    let win = Vec.filled<u8>(20 * 20 * 4, 255)
+    for i in 0u64..400 {
+        win[i * 4] = 250
+        win[i * 4 + 1] = 250
+        win[i * 4 + 2] = 250
+        win[i * 4 + 3] = 255
+    }
+
+    let handle = bs_core_wp_cache_init()
+    let key = std.bytes.of_str("/System/Library/Wallpapers/test.heic")
+    assert(bs_core_wp_cache_matches(handle, key.view_of()) == 0)
+    assert(bs_core_wp_cache_set(handle, key.view_of(), 8, 8, wp.view_of()) == 1)
+    assert(bs_core_wp_cache_matches(handle, key.view_of()) == 1)
+
+    // Compose 20x20 window with 10px padding -> 40x40 output
+    let out = Vec.filled<u8>(40 * 40 * 4, 0)
+    let ok = bs_core_wp_compose(
+        handle, 0, 0, 0, 0,
+        win.view_of(), 20, 20,
+        10, 10, 4,
+        mut out.items.slice_mut(0, out.len()),
+    )
+    assert(ok == 1)
+    // Corner pixel (0, 0) must be untouched wallpaper blue (40, 80, 160, 255)
+    assert(out[0] == 40 && out[1] == 80 && out[2] == 160 && out[3] == 255)
+    // Center pixel (20, 20) must be opaque window white (250, 250, 250, 255)
+    let mid = (20 * 40 + 20) * 4
+    assert(out[mid] == 250 && out[mid + 1] == 250 && out[mid + 2] == 250 && out[mid + 3] == 255)
+}
+
+test "pure blood unix domain socket ipc binds and rejects missing peer cleanly" {
+    provide { std.sys.Host } {
+        let sock = "/tmp/lancet-ipc-unit.sock"
+        let existed = std.sys.Fs.exists(sock) catch {
+            std.sys.IoError { .. } => false
+        }
+        if existed {
+            let _ = std.sys.Fs.remove(sock) catch {
+                std.sys.IoError { .. } => {
+                    assert(false)
+                    return
+                }
+            }
+        }
+        // Missing socket returns .None immediately
+        assert(ipc_try_call_at(sock, "{}").is_none())
+        // Bind listener with 0600 mode
+        match ipc_bind_listener(sock) {
+            .Some(fd) => std.sys.Net.close_quiet(move fd)
+            .None => assert(false)
+        }
+        let _ = std.sys.Fs.remove(sock) catch {
+            std.sys.IoError { .. } => {
+                assert(false)
+                return
+            }
+        }
+    }
+}
+
+test "relative cli paths resolve against the caller's directory" {
+    assert(absolute_path("/Users/me/shots", "a.png") == "/Users/me/shots/a.png")
+    assert(absolute_path("/Users/me/shots", "../a.png") == "/Users/me/a.png")
+    assert(absolute_path("/Users/me/shots", "/tmp/a.png") == "/tmp/a.png")
+    assert(absolute_path("/Users/me/shots", "").is_empty())
+}

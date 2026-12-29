@@ -1,0 +1,207 @@
+namespace lancet
+
+priv fn push_png_chunk(mut out: std.bytes.Bytes, tag: [u8], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    out.push_bytes(tag)
+    out.push_bytes(data)
+    let c0 = std.hash.crc32(tag)
+    let crc = std.hash.crc32_from(c0, data)
+    out.push_u32_be(crc)
+}
+
+@overflow(wrap)
+priv fn sub_u8(a: u8, b: u8) -> u8 {
+    a - b
+}
+
+priv fn unpremul_u8(c: u8, a: u8) -> u8 {
+    if a == 255 { return c }
+    if a == 0 { return 0 }
+    let v = (c.to_u32() * 255 + (a.to_u32() / 2)) / a.to_u32()
+    if v > 255 { 255 } else { v.to_u8() }
+}
+
+priv fn is_fully_opaque(pixels: [u8], pixel_count: u64) -> bool {
+    let i: u64 = 3
+    let limit = pixel_count * 4
+    while i < limit {
+        if pixels[i] != 255 { return false }
+        i += 4
+    }
+    true
+}
+
+/// Pure Blood fast PNG encoder for 8-bit premultiplied RGBA buffers.
+/// - Auto-detects fully opaque frames and encodes 24-bit RGB (color type 2)
+///   for 25% less filter/deflate traffic and smaller output files.
+/// - Unpremultiplies semi-transparent pixels for 32-bit RGBA (color type 6).
+/// - Uses PNG Sub row filtering + std.compress.deflate zlib (level 1 fast LZ77
+///   by default, or level 0 stored) + std.hash.crc32 + Retina pHYs DPI metadata.
+pub fn encode_png_rgba(pixels: [u8], width: u32, height: u32, scale: u32, level: u8) -> Vec<u8> {
+    if width == 0 || height == 0 { return [] }
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let pixel_count = w * h
+    let expected = pixel_count * 4
+    if pixels.len() < expected { return [] }
+
+    let opaque = is_fully_opaque(pixels, pixel_count)
+    let color_type: u8 = if opaque { 2 } else { 6 }
+    let bpp: u64 = if opaque { 3 } else { 4 }
+    let row_bytes = w * bpp
+    let stride_out = 1 + row_bytes
+    let raw = Vec.filled<u8>(h * stride_out, 0)
+
+    if opaque {
+        // Fast path: 24-bit RGB + PNG Sub filter (type 1)
+        let in_stride = w * 4
+        for y in 0..h {
+            let src_row = y * in_stride
+            let dst_row = y * stride_out
+            raw[dst_row] = 1
+            // First pixel of row (x = 0)
+            let pr = pixels[src_row]
+            let pg = pixels[src_row + 1]
+            let pb = pixels[src_row + 2]
+            raw[dst_row + 1] = pr
+            raw[dst_row + 2] = pg
+            raw[dst_row + 3] = pb
+            let x: u64 = 1
+            let s = src_row + 4
+            let d = dst_row + 4
+            while x < w {
+                let cr = pixels[s]
+                let cg = pixels[s + 1]
+                let cb = pixels[s + 2]
+                raw[d] = sub_u8(cr, pr)
+                raw[d + 1] = sub_u8(cg, pg)
+                raw[d + 2] = sub_u8(cb, pb)
+                pr = cr
+                pg = cg
+                pb = cb
+                s += 4
+                d += 3
+                x += 1
+            }
+        }
+    } else {
+        // Alpha path: unpremultiply straight 32-bit RGBA + PNG Sub filter (type 1)
+        let in_stride = w * 4
+        for y in 0..h {
+            let src_row = y * in_stride
+            let dst_row = y * stride_out
+            raw[dst_row] = 1
+            let a0 = pixels[src_row + 3]
+            let pr = unpremul_u8(pixels[src_row], a0)
+            let pg = unpremul_u8(pixels[src_row + 1], a0)
+            let pb = unpremul_u8(pixels[src_row + 2], a0)
+            let pa = a0
+            raw[dst_row + 1] = pr
+            raw[dst_row + 2] = pg
+            raw[dst_row + 3] = pb
+            raw[dst_row + 4] = pa
+            let x: u64 = 1
+            let s = src_row + 4
+            let d = dst_row + 5
+            while x < w {
+                let ca = pixels[s + 3]
+                let cr = unpremul_u8(pixels[s], ca)
+                let cg = unpremul_u8(pixels[s + 1], ca)
+                let cb = unpremul_u8(pixels[s + 2], ca)
+                raw[d] = sub_u8(cr, pr)
+                raw[d + 1] = sub_u8(cg, pg)
+                raw[d + 2] = sub_u8(cb, pb)
+                raw[d + 3] = sub_u8(ca, pa)
+                pr = cr
+                pg = cg
+                pb = cb
+                pa = ca
+                s += 4
+                d += 4
+                x += 1
+            }
+        }
+    }
+
+    let idat = Vec.with_capacity<u8>(raw.len() / 2 + 64)
+    let _ = std.compress.deflate.deflate_zlib_level_into(raw.view_of(), level, mut idat)
+
+    let out = std.bytes.Bytes.with_capacity(idat.len() + 128)
+    // PNG 8-byte signature
+    let sig: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    out.push_bytes(sig)
+
+    // IHDR (13 bytes)
+    let ihdr = std.bytes.Bytes.with_capacity(13)
+    ihdr.push_u32_be(width)
+    ihdr.push_u32_be(height)
+    ihdr.push_byte(8)
+    ihdr.push_byte(color_type)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    let ihdr_tag: [u8; 4] = [73, 72, 68, 82]
+    push_png_chunk(mut out, ihdr_tag, ihdr.view_of())
+
+    // pHYs (9 bytes): 2835 px/m = 72 DPI * scale (144 DPI for @2x Retina)
+    let eff_scale = if scale == 0 { 1 } else { scale }
+    let ppm: u32 = 2835 * eff_scale
+    let phys = std.bytes.Bytes.with_capacity(9)
+    phys.push_u32_be(ppm)
+    phys.push_u32_be(ppm)
+    phys.push_byte(1)
+    let phys_tag: [u8; 4] = [112, 72, 89, 115]
+    push_png_chunk(mut out, phys_tag, phys.view_of())
+
+    // IDAT
+    let idat_tag: [u8; 4] = [73, 68, 65, 84]
+    push_png_chunk(mut out, idat_tag, idat.view_of())
+
+    // IEND
+    let iend_tag: [u8; 4] = [73, 69, 78, 68]
+    let empty: Vec<u8> = []
+    push_png_chunk(mut out, iend_tag, empty.view_of())
+
+    std.bytes.Bytes.into_vec(move out)
+}
+
+@export("bs_core_encode_png_to_file")
+pub fn bs_core_encode_png_to_file(
+    pixels: [u8],
+    width: u32,
+    height: u32,
+    scale: u32,
+    level: u8,
+    path_bytes: [u8],
+) -> u64 {
+    provide { std.sys.Host } {
+        let path = std.text.from_utf8_slice(path_bytes) catch {
+            std.Malformed { .. } => return 0
+        }
+        if path.is_empty() { return 0 }
+        let png = encode_png_rgba(pixels, width, height, scale, level)
+        if png.is_empty() { return 0 }
+        std.sys.Fs.write_atomic(path, png.view_of()) catch {
+            std.sys.IoError { .. } => return 0
+        }
+        png.len()
+    }
+}
+
+@export("bs_core_encode_png_buf")
+pub fn bs_core_encode_png_buf(
+    pixels: [u8],
+    width: u32,
+    height: u32,
+    scale: u32,
+    level: u8,
+    mut out: [u8],
+) -> u64 {
+    let png = encode_png_rgba(pixels, width, height, scale, level)
+    let n = png.len()
+    if n == 0 || n > out.len() { return 0 }
+    for i in 0..n {
+        out[i] = png[i]
+    }
+    n
+}

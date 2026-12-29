@@ -1,51 +1,69 @@
 # Lancet
 
-**A razor-sharp, native macOS screenshot, annotation, OCR, and agent CLI app written in [Blood](https://blood-lang.org/).**
+**Screenshots for humans and agents. The image engine is written in pure [Blood](https://blood-lang.org/).**
 
-**780 KB** native Apple Silicon binary · **0** Electron · **0** network calls · **Sub-millisecond** Blood pixel kernels · First-class **AI-agent CLI** (`--json`, headless capture, headless annotation, Apple Vision OCR).
+A native macOS menu-bar app and a command line tool in one 1.2 MB binary (1.5 MB `.app`). PNG encoding, wallpaper framing and shadows, and the socket behind the CLI are all Blood, with no C image libraries and no Electron.
 
-![Lancet Editor](docs/screenshots/01-editor.jpg)
+![The Lancet editor, captured with Lancet](docs/screenshots/01-editor.jpg)
 
----
+- **For humans:** capture with `⇧⌘1–4`, mark it up, press `Esc`. The image is on your clipboard and the window is gone.
+- **For agents:** every capture mode, window listing, text recognition and annotation works from the command line, with `--json` when you want it.
 
-## Why Lancet
+| Menu bar (mock-up) | Quick Actions (`⌘K`) | Annotated from the CLI |
+| --- | --- | --- |
+| ![Menu bar](docs/screenshots/06-menubar.jpg) | ![Quick Actions](docs/screenshots/02-palette.jpg) | ![Annotated from the command line](docs/screenshots/05-cli-annotated.jpg) |
 
-- **Instant `Esc` → Clipboard**: Capture, optionally annotate, press `Esc` — renders your annotated screenshot straight to the macOS pasteboard (PNG + TIFF), shows a tiny `Copied` menu-bar pill, and disappears.
-- **Native Dark-Mode Craft**: Built on AppKit, CoreGraphics, ScreenCaptureKit, Apple Vision, and Carbon hotkeys. Lives quietly in the menu bar (`LSUIElement`) with a `⌘K` Quick Actions palette and crisp native Preferences (`⌘,`).
-- **Built for Humans & AI Agents**: Every capture mode, Apple Vision OCR/QR, window listing, scrolling capture, and full headless annotation pipeline (`--highlight`, `--arrow`, `--text`, `--rect`, `--blur`, `--crop`, `--resize`, `--backdrop`) works from the `lancet` CLI with `--json` output.
-
-| Quick Actions Palette (`⌘K`) | Preferences (`⌘,`) |
+| Preferences (`⌘,`) | Hotkeys |
 | --- | --- |
-| ![Lancet Quick Actions Palette](docs/screenshots/02-palette.jpg) | ![Lancet Preferences](docs/screenshots/03-prefs-general.jpg) |
+| ![Preferences](docs/screenshots/03-prefs-general.jpg) | ![Hotkeys](docs/screenshots/04-prefs-hotkeys.jpg) |
 
 ---
 
-## Features
+## Benchmarks
 
-### Capture & Global Hotkeys
-- **Fullscreen** (`⇧⌘1`) — captures the active display
-- **Area / Section** (`⇧⌘2`) — frozen-screen overlay, hairline crosshair, live dimensions, `Space` to switch to Window picker
-- **Active Window / App** (`⇧⌘3`) — with **Wallpaper**, **Transparent**, **Solid Color**, or **Trim shadow** framing
-- **Scrolling / Full-Page** (`⇧⌘4`) — automated scroll capture stitched via Blood's native vertical-overlap matcher
-- **Instant Text & QR Recognition** (`⌃⌥⌘O`) — local Apple Vision OCR + QR/barcode directly to clipboard
-- **Repeat Area** & **Any Window** interactive picker
+Medians on a 13-inch M1 MacBook Pro (16 GB, macOS 27.2.1), `blood build --opt 3`. The engines ran 11 times each and the commands 15 times each after one warm-up, on the same input images.
 
-### Editor & Annotations
-- **Drawing & Markup**: Select/Move (`V`), Arrow (`A` — straight/curved/double), Text (`T` — badge or plain), Smart Pixel Ruler (`D` — edge-snapping pixel distance), Rectangle (`R`), Oval (`O`), Line (`L`), Freehand Pen (`P`), Highlighter (`H`), Spotlight (`S`), Counter (`C`), Magnifier (`M`), Blur/Pixelate/Erase (`B`), Backdrop/Frame (`F`), Crop (`K`), Pin Floating Window (`⌘P`), Paste/Add Capture
-- **Precision Inspection**: Live Color Picker + `#HEX` (`Tab` to copy), clickable `Image size` resize popover, smooth zoom (`⌘+` / `⌘-` / `⌘0` / pinch)
-- **`⌘K` Quick Actions Palette**: Keyboard-first access to every tool and action
+### Blood vs Apple's frameworks
+
+| Work | Blood | Apple | Faster |
+| --- | ---: | ---: | ---: |
+| PNG encoding, 1780×1360 (`src/png.blood`) | **15.4 ms** | 45.8 ms (`NSBitmapImageRep`), 93.4 ms (ImageIO) | **3.0×** |
+| PNG encoding, 5120×2880 | **189.9 ms** | 429.6 ms (`NSBitmapImageRep`), 703.8 ms (ImageIO) | **2.3×** |
+| Wallpaper and shadow, 1780×1360 (`src/wallpaper.blood`) | **15.8 ms** | 138.1 ms (AppKit + `NSShadow`) | **8.7×** |
+| Wallpaper and shadow, 5120×2880 | **303.3 ms** | 572.2 ms (AppKit + `NSShadow`) | **1.9×** |
+
+"Faster" compares with the quicker Apple encoder. The wallpaper rows use the cached wallpaper. The first framed shot also has to decode it, which takes 146.7 ms at 1780×1360, about the same as AppKit.
+
+### Commands, before and after the Blood rewrite
+
+| Command | Before | After | Faster |
+| --- | ---: | ---: | ---: |
+| `lancet annotate` with 5 edits on a Retina image | 153.9 ms | **55.9 ms** | **2.8×** |
+| `lancet windows --json` | 109.1 ms | **35.8 ms** | **3.0×** |
+
+"After" is with Lancet running in the menu bar, which answers over a Unix socket.
+
+### Small kernels (`lancet bench`)
+
+| Kernel | Average |
+| --- | ---: |
+| Settings, saved and loaded (`src/settings.blood`) | 1.9 µs |
+| Pixel ruler (`src/imaging.blood`) | 6.9 µs |
+| PNG or JPEG choice (`src/imaging.blood`) | 109 µs |
+| Scroll stitching (`src/imaging.blood`) | 142 µs |
+| Pixelate a region (`src/imaging.blood`) | 362 µs |
 
 ---
 
-## CLI (for Scripts & Coding Agents)
+## CLI (for Humans & Coding Agents)
 
-`./scripts/build.sh` links the `lancet` CLI to `~/bin/lancet`:
+`./scripts/build.sh` links the `lancet` CLI to `~/bin/lancet`. When `Lancet.app` is running in the menu bar, CLI commands automatically route over `~/.config/lancet/lancet.sock` (`0600`):
 
 ```sh
 # Launch menu-bar app
 lancet
 
-# Discover windows (machine-readable JSON)
+# Discover windows as JSON
 lancet windows --json
 
 # Capture modes (all support -o/--out, --copy, --open, --bg, --json)
@@ -54,13 +72,14 @@ lancet area --rect 100,100,800,600 -o region.png
 lancet window --app "Safari" --bg wallpaper -o window.png
 lancet scrolling --app "Safari" -o fullpage.png
 
-# Headless annotation & editing (repeatable ops in order)
+# Headless annotation & editing (no window opens)
 lancet annotate input.png \
   --highlight 120,240,420,28 \
   --arrow 580,254,480,254 \
   --text 590,242,"Check latency" \
-  --blur 80,600,260,36 \
-  -o annotated.png
+  --pixelate 80,600,260,36 \
+  --measure 420,420 \
+  -o annotated.png --json
 
 # Local Apple Vision OCR + QR recognition
 lancet ocr image.png --json
@@ -73,21 +92,16 @@ lancet config get
 
 ---
 
-## Benchmarks
+## How it is built
 
-Measured on Apple Silicon (`arm64`, `blood build --opt 3`) via `lancet bench`:
-
-| Kernel (`src/imaging.blood`, `src/settings.blood`) | Workload | Avg | Min |
-| --- | --- | ---: | ---: |
-| `measure_edges` (Smart Pixel Ruler) | 3024×1964 Retina RGBA (2,000 px scan) | **7.6 µs** | 7.1 µs |
-| `find_scroll_overlap` (Scroll Stitcher) | 1200×1000 Retina frames | **145.0 µs** | 140.9 µs |
-| `should_use_jpeg` (Auto PNG/JPEG) | 3024×1964 Retina RGBA (25,600 samples) | **155.6 µs** | 110.5 µs |
-| `pixelate_region` (Blur/Mosaic) | 600×200 ROI in 3024×1964 | **591.0 µs** | 368.7 µs |
-| Settings JSON roundtrip | Full schema + 8 hotkeys | **1.8 µs** | 1.7 µs |
-
-Binary size: **780 KB** (`Lancet.app/Contents/MacOS/lancet`).
-
----
+- `package.blood` — Blood package manifest with `Ffi.macos` compiling and linking the native macOS host directly in `blood build`.
+- `src/png.blood` — Pure Blood fast Retina PNG encoder (`std.compress.deflate` L1 + `std.hash.crc32` + Sub filter + auto 24-bit RGB + 144 DPI `pHYs` + atomic write).
+- `src/wallpaper.blood` — Pure Blood lazy `std.hot` wallpaper cache + precomputed X-map aspect-fill + analytical rounded-box SDF elevation shadow + anti-aliased corner compositor.
+- `src/ipc.blood` — Pure Blood Unix domain socket daemon (`std.sys.Unix` + `std.sys.Net`) with `0600` permissions and clean standalone fallback.
+- `src/imaging.blood` — Pure Blood pixel kernels: smart edge-snapping ruler, auto PNG/JPEG entropy classifier, scroll-stitch overlap matcher, pixelate kernel, and `#RRGGBB` formatter.
+- `src/settings.blood` & `src/document.blood` — `@derive(std.Json)` settings schema (`~/.config/lancet/settings.json`) and `Esc` copy-and-close state machine.
+- `src/main.blood`, `src/bench.blood`, `src/core_tests.blood` — CLI parser, benchmarks, and 10 Blood unit tests.
+- `macos/bs_*.m` & `macos/lancet_bridge.h` — Objective-C shell for the windows, drawing tools, capture and text recognition (AppKit, ScreenCaptureKit, Apple Vision, Carbon hotkeys).
 
 ## Build from Source
 
@@ -96,22 +110,10 @@ Requires macOS 15+ (Apple Silicon) and the [Blood](https://blood-lang.org/) comp
 ```sh
 git clone https://github.com/neddes/lancet.git
 cd lancet
-./scripts/build.sh            # run tests, check, lint, and build build/Lancet.app
+./scripts/build.sh            # run 10 tests, check, lint, and build build/Lancet.app
 ./scripts/build.sh --run      # build and launch Lancet.app in the menu bar
 ./scripts/build.sh --install  # build and install into /Applications/Lancet.app
 ```
-
----
-
-## Architecture
-
-- `package.blood` — Blood package manifest with `Ffi.macos` compiling and linking the native macOS host directly in `blood build`.
-- `src/main.blood` — Entry point and CLI parser (`--json`, capture, OCR, headless annotate, bench).
-- `src/imaging.blood` — Pure Blood pixel kernels: smart edge-snapping ruler, auto PNG/JPEG entropy classifier, scroll-stitch overlap matcher, pixelate kernel, and `#RRGGBB` formatting.
-- `src/settings.blood` — `@derive(std.Json)` settings schema and `~/.config/lancet/settings.json` persistence.
-- `src/document.blood` — `Esc` copy-and-close state machine and fit-zoom math.
-- `src/bench.blood` & `src/core_tests.blood` — Native Blood benchmarks and unit tests (`blood test`).
-- `macos/bs_*.m` & `macos/lancet_bridge.h` — Native AppKit, ScreenCaptureKit, Apple Vision, and Carbon hotkeys shell.
 
 ## License
 
