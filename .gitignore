@@ -1,9 +1,9 @@
 build/
 .blood/
 .DS_Store
-screenshots/
-screenshots-v2/
-screenshots-v3/
-design-concepts/
+/screenshots/
+/screenshots-v2/
+/screenshots-v3/
+/design-concepts/
 *.stage
 *.publish.lock
