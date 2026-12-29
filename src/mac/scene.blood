@@ -107,19 +107,21 @@ pub fn move_mark(mut m: Mark, dx: f64, dy: f64) {
 
 // ---- Drawing marks ----
 
-priv fn arrow_head(tip: Pt, angle: f64, len: f64, wide: f64) needs { Mac } {
-    let ux = std.f64.cos(angle)
-    let uy = std.f64.sin(angle)
-    let back = pt(tip.x - ux * len, tip.y - uy * len)
-    let sx = -uy * wide * 0.56
-    let sy = ux * wide * 0.56
+/// Neat Shottr-style open chevron arrowhead stroked at the same weight as the shaft.
+priv fn arrow_head(tip: Pt, angle: f64, len: f64, stroke_w: f64) needs { Mac } {
+    let spread = 0.56
+    let lx = tip.x - std.f64.cos(angle - spread) * len
+    let ly = tip.y - std.f64.sin(angle - spread) * len
+    let rx = tip.x - std.f64.cos(angle + spread) * len
+    let ry = tip.y - std.f64.sin(angle + spread) * len
     let p = path()
-    move_to(p, tip.x, tip.y)
-    line_to(p, back.x + sx, back.y + sy)
-    line_to(p, tip.x - ux * len * 0.76, tip.y - uy * len * 0.76)
-    line_to(p, back.x - sx, back.y - sy)
-    call(p, c"closePath")
-    fill(p)
+    width(p, stroke_w)
+    round_caps(p)
+    round_joins(p)
+    move_to(p, lx, ly)
+    line_to(p, tip.x, tip.y)
+    line_to(p, rx, ry)
+    stroke(p)
 }
 
 priv fn draw_arrow(m: Mark) needs { Mac } {
@@ -127,16 +129,15 @@ priv fn draw_arrow(m: Mark) needs { Mac } {
     let dy = m.to.y - m.from.y
     let dist = std.f64.hypot(dx, dy)
     if dist < 4.0 { return }
-    let len = std.f64.max(14.0, m.stroke * 4.0)
-    let wide = std.f64.max(10.0, m.stroke * 2.8)
+    let len = std.f64.min(dist * 0.45, std.f64.max(12.0, m.stroke * 3.2))
     save_state()
-    shadow(0.28, 5.0, -2.0)
+    shadow(0.20, 4.0, -1.5)
     let color = ink(m.color)
     stroke_with(color)
-    fill_with(color)
     let shaft = path()
     width(shaft, m.stroke)
     round_caps(shaft)
+    round_joins(shaft)
     if m.style == 1 {
         let bend = std.f64.min(48.0, dist * 0.24)
         let ctrl = pt(
@@ -145,25 +146,19 @@ priv fn draw_arrow(m: Mark) needs { Mac } {
         )
         let a = std.f64.atan2(m.to.y - ctrl.y, m.to.x - ctrl.x)
         move_to(shaft, m.from.x, m.from.y)
-        curve_to(shaft, short_of(m.to, a, len), ctrl, ctrl)
+        curve_to(shaft, m.to, ctrl, ctrl)
         stroke(shaft)
-        arrow_head(m.to, a, len, wide)
+        arrow_head(m.to, a, len, m.stroke)
     } else {
         let a = std.f64.atan2(dy, dx)
         let back = a + std.f64.PI
-        let start = if m.style == 2 { short_of(m.from, back, len) } else { m.from }
-        let end = short_of(m.to, a, len)
-        move_to(shaft, start.x, start.y)
-        line_to(shaft, end.x, end.y)
+        move_to(shaft, m.from.x, m.from.y)
+        line_to(shaft, m.to.x, m.to.y)
         stroke(shaft)
-        arrow_head(m.to, a, len, wide)
-        if m.style == 2 { arrow_head(m.from, back, len, wide) }
+        arrow_head(m.to, a, len, m.stroke)
+        if m.style == 2 { arrow_head(m.from, back, len, m.stroke) }
     }
     restore_state()
-}
-/// Where the shaft stops so the head covers its end.
-priv fn short_of(tip: Pt, angle: f64, len: f64) -> Pt {
-    pt(tip.x - std.f64.cos(angle) * len * 0.65, tip.y - std.f64.sin(angle) * len * 0.65)
 }
 
 priv fn draw_shape(p: u64, m: Mark) needs { Mac } {

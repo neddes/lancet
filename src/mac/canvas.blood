@@ -13,7 +13,7 @@ pub struct Canvas {
     pub stroke: f64 = 4.0
     pub badge: bool = true
     /// 0 straight, 1 curved, 2 double.
-    pub arrow: u64 = 1
+    pub arrow: u64 = 0
     /// 0 blur, 1 pixelate, 2 erase.
     pub blur: u64 = 0
     pub selected: Option<u64> = .None
@@ -492,11 +492,19 @@ priv fn drag(v: u64, event: u64) needs { Mac } {
             d.trail.push(p)
         } else {
             let square = d.kind == .Rect || d.kind == .Oval || d.kind == .Magnifier
-            if square && msg(event, c"modifierFlags") & SHIFT != 0 {
+            let linear = d.kind == .Arrow || d.kind == .Line
+            if msg(event, c"modifierFlags") & SHIFT != 0 {
                 let dx = p.x - d.from.x
                 let dy = p.y - d.from.y
-                let m = std.f64.max(std.f64.abs(dx), std.f64.abs(dy))
-                p = pt(d.from.x + (if dx >= 0.0 { m } else { -m }), d.from.y + (if dy >= 0.0 { m } else { -m }))
+                if square {
+                    let m = std.f64.max(std.f64.abs(dx), std.f64.abs(dy))
+                    p = pt(d.from.x + (if dx >= 0.0 { m } else { -m }), d.from.y + (if dy >= 0.0 { m } else { -m }))
+                } else if linear {
+                    let dist = std.f64.hypot(dx, dy)
+                    let step = std.f64.PI * 0.25
+                    let snap = std.f64.round(std.f64.atan2(dy, dx) / step) * step
+                    p = pt(d.from.x + std.f64.cos(snap) * dist, d.from.y + std.f64.sin(snap) * dist)
+                }
             }
             d.to = p
         }

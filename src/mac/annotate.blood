@@ -35,7 +35,7 @@ priv fn mark_from(s: Scene, op: AnnotateOp, size: Pt) -> Option<Mark> needs { Ma
         m.kind = if kind == "arrow" { .Arrow } else { .Line }
         m.from = start
         m.to = pt(op.x2, high - op.y2)
-        m.style = if style == "straight" { 0 } else if style == "double" { 2 } else { 1 }
+        m.style = if style == "curved" { 1 } else if style == "double" { 2 } else { 0 }
     } else if kind == "rect" || kind == "oval" {
         m.kind = if kind == "rect" { .Rect } else { .Oval }
         m.filled = style == "filled"
