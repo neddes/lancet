@@ -158,9 +158,9 @@ pub fn self_shot(req: CliRequest) -> Reply needs { Mac } {
 
     let saved: Vec<str> = []
     for f in files { if !f.is_empty() { saved.push(f.clone()) } }
-    let code: u8 = if saved.is_empty() { 1 } else { 0 }
-    if req.json_out { return Reply { code, text: json_reply(FilesReply { files: saved }) } }
+    if saved.is_empty() { return failed("failed to write to $dir") }
+    if req.json_out { return Reply { code: 0, text: json_reply(FilesReply { files: saved }) } }
     let out = ""
     for f in saved { out.push("$f\n") }
-    Reply { code, text: out }
+    Reply { code: 0, text: out }
 }

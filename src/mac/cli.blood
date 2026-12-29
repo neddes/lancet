@@ -10,9 +10,21 @@ priv enum Show { Nothing, Editor(u64, f64), Prefs(u64) }
 priv struct Reply {
     pub code: u8 = 1
     pub text: str = ""
+    /// What went wrong, when `code` isn't 0.
+    pub why: str = ""
     pub show: Show = .Nothing
 }
-priv fn failed(why: str) -> Reply { Reply { text: "lancet: $why\n" } }
+priv fn failed(why: str) -> Reply { Reply { why: why.clone() } }
+
+/// macOS gives out black pictures while the screen is locked, and calls that a success.
+priv fn screen_locked() -> bool needs { Mac } {
+    let info = Mac.session()
+    if info == 0 { return false }
+    let v = msg1(info, c"objectForKey:", lit(c"CGSSessionScreenIsLocked"))
+    let locked = v != 0 && Mac.b0(v, sel(c"boolValue"))
+    Mac.cf_release(info)
+    locked
+}
 
 priv fn json_reply<T: std.Json>(v: T) -> str {
     let flat = std.json.encode(v)
@@ -181,7 +193,7 @@ priv struct ImageReply {
     pub scale: f64 = 1.0
 }
 priv fn hand_over(img: u64, scale: f64, req: CliRequest) -> Reply needs { Mac } {
-    if img == 0 { return Reply {} }
+    if img == 0 { return failed("there is no picture there") }
     if req.copy {
         if on_main_thread() {
             let _ = copy_image(img, scale)
@@ -236,7 +248,9 @@ priv fn pick_and_wait(req: CliRequest) -> Reply needs { Mac } {
         on_main(Mac.pick_for_caller_cb().raw(), w)
         let _ = Mac.semaphore_wait(prop(w, c"lcSignal"), FOREVER)
     }
-    hand_over(prop(w, c"lcImage"), real(w, c"lcScale"), req)
+    let img = prop(w, c"lcImage")
+    if img == 0 { return failed("cancelled") }
+    hand_over(img, real(w, c"lcScale"), req)
 }
 
 priv fn shoot_display(req: CliRequest) -> Reply needs { Mac } {
@@ -245,6 +259,7 @@ priv fn shoot_display(req: CliRequest) -> Reply needs { Mac } {
     let shot = take_screen(scale)
     if shot.got == 0 { return failed("capture failed: ${shot.why("no display")}") }
     let cg = cut(shot.got, scale, req)
+    if cg == 0 { return failed("--rect is outside the screen") }
     let framed = req.cmd == "fullscreen" && !req.has_rect && wants_background(cfg().window_bg)
     hand_over(if framed { compose_window(cg, scale, main_screen()) } else { image_from_cg(cg, scale) }, scale, req)
 }
@@ -307,20 +322,56 @@ priv fn scroll_and_stitch(req: CliRequest) -> Reply needs { Mac } {
 }
 
 @derive(std.Json)
-priv struct TextReply { pub qr: Vec<str> = [], pub text: Vec<str> = [], pub combined: str = "" }
+priv struct TextReply {
+    pub qr: Vec<str> = []
+    pub text: Vec<str> = []
+    pub combined: str = ""
+    pub boxes: Vec<TextBox> = []
+}
+/// Where something was read, in the points `lancet annotate` counts in.
+@derive(std.Json)
+priv struct TextBox {
+    pub text: str = ""
+    pub qr: bool = false
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub w: i64 = 0
+    pub h: i64 = 0
+}
+priv fn boxes_of(f: Found, size: Pt) -> Vec<TextBox> {
+    let out: Vec<TextBox> = []
+    for s in f.spots {
+        let x = std.f64.floor(s.at.x * size.x)
+        let y = std.f64.floor((1.0 - s.at.y - s.at.h) * size.y)
+        out.push(TextBox {
+            text: s.text.clone()
+            qr: s.qr
+            x: x.to_i64()
+            y: y.to_i64()
+            w: (std.f64.ceil((s.at.x + s.at.w) * size.x) - x).to_i64()
+            h: (std.f64.ceil((1.0 - s.at.y) * size.y) - y).to_i64()
+        })
+    }
+    out
+}
 
 priv fn recognize(req: CliRequest) -> Reply needs { Mac } {
     let cg: u64 = 0
+    let size = Pt {}
     if !req.target_path.is_empty() {
         let img = image_file(req.target_path)
-        if img != 0 { cg = cg_of(img) }
+        if img != 0 {
+            cg = cg_of(img)
+            size = image_size(img)
+        }
         if cg == 0 { return failed("cannot read image ${req.target_path}") }
     } else {
         let scale = screen_scale()
         let shot = take_screen(scale)
         if shot.got == 0 { return failed("capture failed: ${shot.why("no display")}") }
         cg = cut(shot.got, scale, req)
-        if cg == 0 { cg = shot.got }
+        if cg == 0 { return failed("--rect is outside the screen") }
+        size = pt(Mac.image_width(cg).to_f64() / scale, Mac.image_height(cg).to_f64() / scale)
     }
     let found = read_picture(cg)
     let all = found.text()
@@ -328,7 +379,12 @@ priv fn recognize(req: CliRequest) -> Reply needs { Mac } {
         if on_main_thread() { copy_text(all) } else { on_main_now(Mac.copy_text_cb().raw(), ns(all)) }
     }
     let text = if req.json_out {
-        json_reply(TextReply { qr: found.codes.clone(), text: found.lines.clone(), combined: all.clone() })
+        json_reply(TextReply {
+            qr: found.codes.clone()
+            text: found.lines.clone()
+            combined: all.clone()
+            boxes: boxes_of(found, size)
+        })
     } else if all.is_empty() {
         ""
     } else {
@@ -341,8 +397,10 @@ priv fn annotate(req: CliRequest) -> Reply needs { Mac } {
     let src = image_file(req.target_path)
     let size = if src == 0 { Pt {} } else { image_size(src) }
     if size.x <= 0.0 || size.y <= 0.0 {
-        return failed("annotate requires a valid input image path (got '${req.target_path}')")
+        return failed("cannot read image ${req.target_path}")
     }
+    let trouble = annotate_trouble(size, req)
+    if !trouble.is_empty() { return failed(trouble) }
     let scale = 1.0
     let reps = msg(src, c"representations")
     for i in 0..count(reps) {
@@ -360,7 +418,9 @@ priv fn run_request(req: CliRequest) -> Reply needs { Mac } {
     let usual = cfg().window_bg
     if !req.bg_override.is_empty() { edit_cfg() { s => s.window_bg = req.bg_override.clone() } }
     let c = req.cmd
-    let out = if c == "annotate" { annotate(req) }
+    let looks = c == "window" || c == "fullscreen" || c == "area" || c == "scrolling" || c == "ocr" && req.target_path.is_empty()
+    let out = if looks && screen_locked() { failed("the screen is locked, so there is nothing to capture (unlock the Mac and try again)") }
+        else if c == "annotate" { annotate(req) }
         else if c == "windows" { list_windows(req) }
         else if c == "window" { shoot_app_window(req) }
         else if c == "fullscreen" || c == "area" { shoot_display(req) }
@@ -375,6 +435,7 @@ priv fn run_request(req: CliRequest) -> Reply needs { Mac } {
         }
         else { failed("unknown command '$c' (run 'lancet help')") }
     if !req.bg_override.is_empty() { edit_cfg() { s => s.window_bg = usual.clone() } }
+    if out.code != 0 { out.text = complaint(out.why, req.json_out) }
     out
 }
 
@@ -419,8 +480,8 @@ pub fn run_cli(req: CliRequest) -> u8 needs { Mac, std.sys.Stdio } {
     let r = run_request(req)
     if r.code == 0 {
         if !r.text.is_empty() { let _ = write_stdout(r.text) }
-    } else if !r.text.is_empty() {
-        std.sys.Stdio.eprintln(r.text.trim())
+    } else {
+        say_error(r.text, req.json_out)
     }
     let waiting = true
     match r.show {

@@ -66,7 +66,7 @@ lancet
 # Discover windows as JSON
 lancet windows --json
 
-# Capture modes (all support -o/--out, --copy, --open, --bg, --json)
+# Capture modes (all support -o/--out, --copy, --open, --json; window and fullscreen also --bg)
 lancet fullscreen -o screen.png
 lancet area --rect 100,100,800,600 -o region.png
 lancet window --app "Safari" --bg wallpaper -o window.png
@@ -81,13 +81,19 @@ lancet annotate input.png \
   --measure 420,420 \
   -o annotated.png --json
 
-# Local Apple Vision OCR + QR recognition
+# Local Apple Vision OCR + QR recognition. "boxes" says where each line is, in the points annotate uses
 lancet ocr image.png --json
 lancet ocr --rect 0,0,800,600 --copy
 
 # Benchmarks & config
 lancet bench --json
 lancet config get
+```
+
+Coordinates are points from the top left, so half the pixels of a Retina picture. A command either does what it says or fails: a mistyped option, a mark outside the picture or a locked screen exits non-zero and says why. With `--json`, errors are JSON too:
+
+```json
+{ "ok": false, "error": "invalid --color 'banana' (expected #RRGGBB)" }
 ```
 
 ---
@@ -100,7 +106,8 @@ lancet config get
 - `src/ipc.blood` — Pure Blood Unix domain socket daemon (`std.sys.Unix` + `std.sys.Net`) with `0600` permissions and clean standalone fallback.
 - `src/imaging.blood` — Pure Blood pixel kernels: smart edge-snapping ruler, auto PNG/JPEG entropy classifier, scroll-stitch overlap matcher, pixelate kernel, and `#RRGGBB` formatter.
 - `src/settings.blood` & `src/document.blood` — `@derive(std.Json)` settings schema (`~/.config/lancet/settings.json`) and `Esc` copy-and-close state machine.
-- `src/main.blood`, `src/bench.blood`, `src/core_tests.blood` — CLI parser, benchmarks, and 12 Blood unit tests.
+- `src/request.blood` — Reads a command line into a request and refuses what it can't do.
+- `src/main.blood`, `src/bench.blood`, `src/core_tests.blood` — command line, benchmarks, and 16 Blood unit tests.
 - `src/mac/` — The Mac app itself, also in Blood. It calls Apple's frameworks (AppKit, ScreenCaptureKit, Vision, Carbon hotkeys) directly, without Objective-C, Swift or C in the repo: `objc.blood` sends the messages and builds the classes, `canvas.blood` & `editor.blood` are the editor, `palette.blood` is ⌘K, `prefs.blood` the settings, `overlay.blood` & `capture.blood` the picker and the capture, `scroll.blood` the stitching, `cli.blood` the commands.
 
 ## Build from Source
@@ -110,7 +117,7 @@ Requires macOS 15+ (Apple Silicon) and the [Blood](https://blood-lang.org/) comp
 ```sh
 git clone https://github.com/neddes/lancet.git
 cd lancet
-./scripts/build.sh            # run 12 tests, check, lint, and build build/Lancet.app
+./scripts/build.sh            # run 16 tests, check, lint, and build build/Lancet.app
 ./scripts/build.sh --run      # build and launch Lancet.app in the menu bar
 ./scripts/build.sh --install  # build and install into /Applications/Lancet.app
 ```

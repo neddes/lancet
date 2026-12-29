@@ -217,13 +217,18 @@ priv fn draw_highlight(m: Mark) needs { Mac } {
     restore_state()
 }
 
+/// How far a badge reaches past its text.
+pub const LABEL_SIDE: f64 = 13.0
+pub const LABEL_EDGE: f64 = 6.0
+pub fn label_size(m: Mark) -> Pt needs { Mac } { measure(ns(m.text), attrs(mark_font(m.stroke), 0)) }
+
 priv fn draw_label(m: Mark) needs { Mac } {
     if m.text.is_empty() { return }
     let t = ns(m.text)
     let face = mark_font(m.stroke)
     if m.filled {
-        let s = measure(t, attrs(face, 0))
-        let back = rect(m.from.x - 13.0, m.from.y - 6.0, s.x + 26.0, s.y + 12.0)
+        let s = label_size(m)
+        let back = rect(m.from.x - LABEL_SIDE, m.from.y - LABEL_EDGE, s.x + LABEL_SIDE * 2.0, s.y + LABEL_EDGE * 2.0)
         save_state()
         shadow(0.26, 8.0, -2.5)
         fill_round(back, back.h * 0.5, ink(m.color))

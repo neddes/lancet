@@ -29,7 +29,7 @@ pub fn plain_white() -> u64 needs { Mac } { msg(cls(c"NSColor"), c"whiteColor") 
 pub fn fill_with(color: u64) needs { Mac } { call(color, c"setFill") }
 pub fn stroke_with(color: u64) needs { Mac } { call(color, c"setStroke") }
 
-priv fn hex_digit(b: u8) -> Option<u32> {
+pub fn hex_digit(b: u8) -> Option<u32> {
     if b >= 48 && b <= 57 { return .Some((b - 48).to_u32()) }
     let l = std.text.ascii_lower(b)
     if l >= 97 && l <= 102 { return .Some((l - 87).to_u32()) }

@@ -2,14 +2,18 @@ namespace lancet
 
 // Reading text and QR codes out of a picture with Apple's Vision.
 
-pub struct Found { pub codes: Vec<str> = [], pub lines: Vec<str> = [] }
+/// Something readable and where it is: 0 to 1, from the bottom left.
+pub struct Spot { pub text: str, pub qr: bool, pub at: Rect }
+pub struct Found { pub codes: Vec<str> = [], pub lines: Vec<str> = [], pub spots: Vec<Spot> = [] }
 
 /// Codes win over text: a QR code is what you were pointing at.
 pub fn Found.text(f: Found) -> str { std.text.join(if f.codes.is_empty() { f.lines.clone() } else { f.codes.clone() }, "\n") }
 
-priv fn add_text(mut out: Vec<str>, o: u64) needs { Mac } {
-    let t = text_of(o)
-    if !t.is_empty() { out.push(t) }
+priv fn found_at(mut f: Found, seen: u64, words: u64, qr: bool) needs { Mac } {
+    let t = text_of(words)
+    if t.is_empty() { return }
+    f.spots.push(Spot { text: t.clone(), qr, at: rect_of(seen, c"boundingBox") })
+    if qr { f.codes.push(t) } else { f.lines.push(t) }
 }
 
 pub fn read_picture(cg: u64) -> Found needs { Mac } {
@@ -21,9 +25,9 @@ pub fn read_picture(cg: u64) -> Found needs { Mac } {
     call2(h, c"performRequests:error:", array([codes, text]), 0)
     let out = Found {}
     let a = msg(codes, c"results")
-    for i in 0..count(a) { add_text(mut out.codes, msg(at(a, i), c"payloadStringValue")) }
+    for i in 0..count(a) { found_at(mut out, at(a, i), msg(at(a, i), c"payloadStringValue"), true) }
     let b = msg(text, c"results")
-    for i in 0..count(b) { add_text(mut out.lines, msg(first(msg1(at(b, i), c"topCandidates:", 1)), c"string")) }
+    for i in 0..count(b) { found_at(mut out, at(b, i), msg(first(msg1(at(b, i), c"topCandidates:", 1)), c"string"), false) }
     out
 }
 

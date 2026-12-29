@@ -272,3 +272,63 @@ test "relative cli paths resolve against the caller's directory" {
     assert(absolute_path("/Users/me/shots", "/tmp/a.png") == "/tmp/a.png")
     assert(absolute_path("/Users/me/shots", "").is_empty())
 }
+
+priv fn refusal(line: str) -> str {
+    let _ = read_request(line.split(" ")) catch { Usage { why } => return why }
+    ""
+}
+
+test "a command line that would do nothing is refused with a reason" {
+    assert(refusal("nonsense").contains("unknown command"))
+    assert(refusal("annotate a.png --nope 3").contains("unknown option '--nope'"))
+    assert(refusal("annotate a.png --arrow").contains("needs a value"))
+    assert(refusal("annotate a.png -o --json").contains("needs a value"))
+    assert(refusal("annotate a.png --arrow 1,2").contains("x1,y1,x2,y2"))
+    assert(refusal("annotate a.png --color banana").contains("#RRGGBB"))
+    assert(refusal("annotate a.png --blur 1,1,0,5").contains("above 0"))
+    assert(refusal("annotate a.png --style pixelate").contains("invalid --style"))
+    assert(refusal("annotate a.png b.png").contains("unexpected"))
+    assert(refusal("annotate --rect 1,1,5,5").contains("which picture"))
+    assert(refusal("fullscreen --arrow 1,1,5,5").contains("doesn't work with"))
+    assert(refusal("window --id abc").contains("whole number"))
+    assert(refusal("prefs nowhere").contains("settings tab"))
+}
+
+test "every documented option is accepted" {
+    let marks = "--color #00AAFF --stroke 6 --style double --arrow 1,2,3,4 --line -1,2,3,4 --rect 1,2,3,4 --oval 1,2,3,4 --blur 1,2,3,4"
+    let more = "--pixelate 1,2,3,4 --erase 1,2,3,4 --spotlight 1,2,3,4 --highlight 1,2,3,4 --magnifier 1,2,30 --measure 1,2 --counter 1,2 --text 1,2,a,b"
+    let line = "edit a.png $marks $more --crop 0,0,9,9 --resize 20,20 --backdrop solid -o b.png --copy --open --json"
+    assert(refusal(line).is_empty())
+    let r = read_request(line.split(" ")) catch { Usage { .. } => CliRequest {} }
+    assert(r.cmd == "annotate" && r.target_path == "a.png" && r.out_path == "b.png" && r.json_out && r.copy && r.open_editor)
+    assert(r.ops.len() == 13 && r.ops[0].style == "double" && r.ops[0].stroke == 6.0 && r.ops[12].text == "a,b")
+    assert(refusal("app --app Notes --title x --id 5 --bg trim -o a.png").is_empty())
+    assert(refusal("fullpage --rect 1,1,50,50 --max-height 900 --speed 60 --out a.png").is_empty())
+    assert(refusal("ocr --rect 1,1,50,50 --copy --json").is_empty() && refusal("prefs hotkeys").is_empty())
+}
+
+priv fn ops_refusal(json: str) -> str {
+    let counter: i32 = 1
+    let _ = read_ops(json, mut counter) catch { Usage { why } => return why }
+    ""
+}
+
+test "--ops says which mark is wrong and numbers the steps" {
+    assert(ops_refusal("nope").contains("not valid JSON") && ops_refusal("{}").contains("array"))
+    assert(ops_refusal("[{\"op\":\"rect\"}]").contains("item 1: unknown key \"op\""))
+    assert(ops_refusal("[{\"kind\":\"zzz\",\"x\":1,\"y\":1}]").contains("unknown kind \"zzz\""))
+    assert(ops_refusal("[{\"kind\":\"rect\",\"x\":1,\"y\":1}]").contains("needs \"w\""))
+    assert(ops_refusal("[{\"kind\":\"rect\",\"x\":\"1\",\"y\":1}]").contains("must be a number"))
+    let counter: i32 = 3
+    let ops = read_ops("[{\"kind\":\"counter\",\"x\":1,\"y\":1},{\"kind\":\"Text\",\"x\":1,\"y\":1,\"text\":\"a\"}]", mut counter) catch { Usage { .. } => [] }
+    assert(ops.len() == 2 && ops[0].counter == 3 && counter == 4 && ops[1].kind == "text")
+}
+
+priv fn small_mark(x: f64, y: f64) -> AnnotateOp { AnnotateOp { kind: "rect", x, y, w: 10.0, h: 10.0 } }
+
+test "a mark outside the picture is noticed" {
+    assert(misplaced([small_mark(5.0, 5.0), small_mark(-5.0, 95.0)], 100.0, 100.0).is_empty())
+    assert(misplaced([small_mark(5.0, 5.0), small_mark(150.0, 5.0)], 100.0, 100.0).contains("150,5 is outside"))
+    assert(misplaced([AnnotateOp { kind: "arrow", x: 200.0, y: 50.0, x2: 50.0, y2: 50.0 }], 100.0, 100.0).is_empty())
+    assert(complaint("why", true).contains("\"ok\": false") && complaint("why", false) == "lancet: why\n")
+}
