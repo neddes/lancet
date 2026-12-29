@@ -4,6 +4,7 @@ namespace lancet
 // menu-bar app, which answers them over a socket. Everything here waits for its answer.
 
 /// What to open once the reply is out.
+@derive(Copy)
 priv enum Show { Nothing, Editor(u64, f64), Prefs(u64) }
 
 priv struct Reply {
@@ -43,6 +44,7 @@ pub fn lc_answer(b: u64, got: u64, error: u64) {
     }
 }
 /// What a request gave, or 0 with the reason in `lcError`.
+@derive(Copy)
 priv struct Answer { pub got: u64, pub error: u64 }
 priv fn Answer.why(a: Answer, otherwise: str) -> str needs { Mac } {
     let t = text_of(msg(a.error, c"localizedDescription"))
@@ -74,7 +76,7 @@ priv fn take_display(display: u64, without: u64, scale: f64) -> Answer needs { M
 priv fn take_screen(scale: f64) -> Answer needs { Mac } {
     let content = on_screen()
     let d = first(msg(content.got, c"displays"))
-    let shot = if d == 0 { content } else { take_display(d, array([]), scale) }
+    let shot = if d == 0 { Answer { got: 0, error: content.error } } else { take_display(d, array([]), scale) }
     if shot.got != 0 { return shot }
     let tmp = std.path.join(text_of(Mac.temp_dir()), "lancet-${Mac.random()}.png")
     let t = new(c"NSTask")
@@ -121,7 +123,8 @@ priv struct WindowRow {
     pub h: i64 = 0
 }
 priv fn pad(text: str, wide: u64, left: bool) -> str {
-    let gap = " ".repeat(if text.len() < wide { wide - text.len() } else { 0 })
+    let n = std.text.char_count(text)
+    let gap = " ".repeat(if n < wide { wide - n } else { 0 })
     if left { "$gap$text" } else { "$text$gap" }
 }
 priv fn list_windows(req: CliRequest) -> Reply needs { Mac } {

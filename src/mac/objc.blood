@@ -194,16 +194,16 @@ pub extern service Mac {
     @c_symbol("lc_block_copy") fn block_copy_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("lc_block_dispose") fn block_dispose_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_yes") fn yes_cb() -> std.ffi.CFn<fn(u64, u64) -> bool>
-    @c_symbol("lc_tint") fn tint_cb() -> std.ffi.CFn<fn(u64, Rect) -> bool>
-    @c_symbol("lc_badge") fn badge_cb() -> std.ffi.CFn<fn(u64, Rect) -> bool>
+    @c_symbol("lc_tint") fn tint_cb() -> std.ffi.CFn<fn(u64, f64, f64, f64, f64) -> bool>
+    @c_symbol("lc_badge") fn badge_cb() -> std.ffi.CFn<fn(u64, f64, f64, f64, f64) -> bool>
 
-    @c_symbol("lc_pill_draw") fn pill_draw_cb() -> std.ffi.CFn<fn(u64, u64, Rect) -> ()>
+    @c_symbol("lc_pill_draw") fn pill_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
     @c_symbol("lc_pill_show") fn pill_show_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_pill_fade") fn pill_fade_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("lc_pill_gone") fn pill_gone_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_hotkey") fn hotkey_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
     @c_symbol("lc_hotkey_run") fn hotkey_run_cb() -> std.ffi.CFn<fn(u64) -> ()>
-    @c_symbol("lc_menu_icon") fn menu_icon_cb() -> std.ffi.CFn<fn(u64, Rect) -> bool>
+    @c_symbol("lc_menu_icon") fn menu_icon_cb() -> std.ffi.CFn<fn(u64, f64, f64, f64, f64) -> bool>
     @c_symbol("lc_menu_fill") fn menu_fill_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("lc_app_action") fn app_action_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("lc_app_start") fn app_start_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
@@ -218,7 +218,7 @@ pub extern service Mac {
     @c_symbol("lc_active_window") fn active_window_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("lc_capture_failed") fn capture_failed_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_pick_content") fn pick_content_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
-    @c_symbol("lc_overlay_draw") fn overlay_draw_cb() -> std.ffi.CFn<fn(u64, u64, Rect) -> ()>
+    @c_symbol("lc_overlay_draw") fn overlay_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
     @c_symbol("lc_overlay_track") fn overlay_track_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("lc_overlay_key") fn overlay_key_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("lc_overlay_mouse") fn overlay_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
@@ -234,6 +234,30 @@ pub extern service Mac {
     @c_symbol("lc_pick_for_caller") fn pick_for_caller_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_show_editor") fn show_editor_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_show_prefs") fn show_prefs_cb() -> std.ffi.CFn<fn(u64) -> ()>
+
+    @c_symbol("lc_canvas_free") fn canvas_free_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("lc_canvas_track") fn canvas_track_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("lc_canvas_draw") fn canvas_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
+    @c_symbol("lc_card_draw") fn card_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
+    @c_symbol("lc_slider_draw") fn slider_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
+    @c_symbol("lc_control_draw") fn control_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
+    @c_symbol("lc_recorder_draw") fn recorder_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
+    @c_symbol("lc_canvas_mouse") fn canvas_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_canvas_key") fn canvas_key_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_canvas_action") fn canvas_action_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_slider_mouse") fn slider_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_editor_action") fn editor_action_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_palette_action") fn palette_action_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_pin_event") fn pin_event_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_thumb_action") fn thumb_action_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_control_mouse") fn control_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_recorder_event") fn recorder_event_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_prefs_action") fn prefs_action_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_canvas_command") fn canvas_command_cb() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64) -> bool>
+    @c_symbol("lc_palette_command") fn palette_command_cb() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64) -> bool>
+    @c_symbol("lc_recorder_leave") fn recorder_leave_cb() -> std.ffi.CFn<fn(u64, u64) -> bool>
+    @c_symbol("lc_dots") fn dots_cb() -> std.ffi.CFn<fn(u64, f64, f64, f64, f64) -> bool>
+    @c_symbol("lc_thumb_timer") fn thumb_timer_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
 }
 
 pub fn cls(name: std.ffi.CStr) -> u64 needs { Mac } { Mac.objc_cls(name) }
@@ -341,6 +365,8 @@ pub fn global_list(key: std.ffi.CStr) -> u64 needs { Mac } {
 
 // ---- Classes ----
 
+// A callback takes a rectangle as four numbers: Blood 0.0.26 expects a pointer for a struct that comes
+// in from C, while AppKit puts it in four registers. Four `f64`s land in exactly those.
 pub const VOID_OBJ: std.ffi.CStr = c"v@:@"
 pub const VOID: std.ffi.CStr = c"v@:"
 pub const BOOL: std.ffi.CStr = c"B@:"

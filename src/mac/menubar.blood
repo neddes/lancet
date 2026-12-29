@@ -14,7 +14,7 @@ pub fn status_color(text: str) -> u64 needs { Mac } {
 pub fn status_style() -> u64 needs { Mac } { attrs(font(PILL_FACE, MEDIUM), white(0.95, 1.0)) }
 
 @c_fn("lc_pill_draw")
-pub fn lc_pill_draw(this: u64, cmd: u64, dirty: Rect) {
+pub fn lc_pill_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
     provide { Mac } {
         let b = bounds(this)
         let h = b.h - 5.0
@@ -216,15 +216,21 @@ pub fn key_name(code: i32) -> str {
     "#$code"
 }
 
-/// `⌃⌥⇧⌘K`; empty when nothing is assigned.
-pub fn shortcut_text(k: HotkeyBinding) -> str {
-    if k.key_code < 0 { return "" }
-    let out = ""
+/// The keys to press one by one: `⌃`, `⌥`, `⇧`, `⌘`, `K`. Empty when nothing is assigned.
+pub fn shortcut_caps(k: HotkeyBinding) -> Vec<str> {
+    let out: Vec<str> = []
+    if k.key_code < 0 { return out }
     if k.modifiers & 4096 != 0 { out.push("⌃") }
     if k.modifiers & 2048 != 0 { out.push("⌥") }
     if k.modifiers & 512 != 0 { out.push("⇧") }
     if k.modifiers & 256 != 0 { out.push("⌘") }
     out.push(key_name(k.key_code))
+    out
+}
+/// `⌃⌥⇧⌘K`
+pub fn shortcut_text(k: HotkeyBinding) -> str {
+    let out = ""
+    for cap in shortcut_caps(k) { out.push(cap) }
     out
 }
 
@@ -277,7 +283,7 @@ pub fn register_hotkeys() needs { Mac } {
 // ---- Icon ----
 
 @c_fn("lc_menu_icon")
-pub fn lc_menu_icon(b: u64, r: Rect) -> bool {
+pub fn lc_menu_icon(b: u64, x: f64, y: f64, w: f64, h: f64) -> bool {
     provide { Mac } {
         let black = msg(cls(c"NSColor"), c"blackColor")
         stroke_with(black)

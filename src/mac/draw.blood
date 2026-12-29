@@ -223,8 +223,9 @@ pub fn draw_symbol(name: std.ffi.CStr, size: f64, weight: f64, color: u64, x: f6
     let _ = Mac.p1r1(tinted, sel(c"drawAtPoint:fromRect:operation:fraction:"), pt(left, y), Rect {}, OVER, 1.0)
 }
 @c_fn("lc_tint")
-pub fn lc_tint(b: u64, r: Rect) -> bool {
+pub fn lc_tint(b: u64, x: f64, y: f64, w: f64, h: f64) -> bool {
     provide { Mac } {
+        let r = rect(x, y, w, h)
         let pair = captured(b)
         call_rect(first(pair), c"drawInRect:", r)
         fill_with(last(pair))
@@ -237,8 +238,9 @@ pub fn lc_tint(b: u64, r: Rect) -> bool {
 pub fn badge(size: f64) -> u64 needs { Mac } { image_drawn(pt(size, size), Mac.badge_cb().raw(), 0) }
 
 @c_fn("lc_badge")
-pub fn lc_badge(b: u64, r: Rect) -> bool {
+pub fn lc_badge(b: u64, x: f64, y: f64, w: f64, h: f64) -> bool {
     provide { Mac } {
+        let r = rect(x, y, w, h)
         let size = r.w
         let square = round_rect(r.inset(0.5, 0.5), size * 0.27)
         let g = gradient([rgb(1.0, 0.47, 0.38, 1.0), rgb(0.85, 0.15, 0.18, 1.0)])
@@ -340,8 +342,8 @@ pub fn symbol_view(parent: u64, r: Rect, name: std.ffi.CStr, size: f64, weight: 
 }
 
 /// A key drawn as a small cap. Answers the view, already in `parent`.
-pub fn keycap(parent: u64, text: std.ffi.CStr, x: f64, y: f64) -> u64 needs { Mac } {
-    let t = lit(text)
+pub fn keycap(parent: u64, text: std.ffi.CStr, x: f64, y: f64) -> u64 needs { Mac } { keycap_of(parent, lit(text), x, y) }
+pub fn keycap_of(parent: u64, t: u64, x: f64, y: f64) -> u64 needs { Mac } {
     let w = std.f64.max(22.0, std.f64.ceil(measure(t, attrs(font(11.0, MEDIUM), white(0.86, 1.0))).x) + 12.0)
     let v = view_new(c"NSView", rect(x, y, w, 21.0))
     backdrop(v, white(1.0, 0.08))

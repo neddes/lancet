@@ -1,0 +1,158 @@
+namespace lancet
+
+// Small windows that keep a screenshot around: a pinned copy, and the thumbnail after a capture.
+
+// ---- Pinned screenshots ----
+
+pub fn pin_image(image: u64, scale: f64) needs { Mac } {
+    if image == 0 { return }
+    let v = work_area()
+    let s = image_size(image)
+    let k = std.f64.min(1.0, std.f64.min(v.w * 0.5 / std.f64.max(1.0, s.x), v.h * 0.5 / std.f64.max(1.0, s.y)))
+    let w = std.f64.max(120.0, std.f64.round(s.x * k))
+    let h = std.f64.max(80.0, std.f64.round(s.y * k))
+    // Borderless, resizable.
+    let win = window_new(c"LancetPin", rect(v.mid_x() - w * 0.5, v.mid_y() - h * 0.5, w, h), 8)
+    set_prop(win, c"lcImage", image)
+    set_real(win, c"lcScale", scale)
+    float_window(win, 3)
+    call1(win, c"setMovableByWindowBackground:", 1)
+    call1(win, c"setCollectionBehavior:", 1)
+    let i = view_new(c"NSImageView", rect(0.0, 0.0, w, h))
+    call1(i, c"setImage:", image)
+    call1(i, c"setImageScaling:", 3)
+    stretch(i, GROW_W + GROW_H)
+    round_layer(i, 10.0)
+    call1(layer(i), c"setMasksToBounds:", 1)
+    border(i, 1.0, white(1.0, 0.22))
+    call1(win, c"setContentView:", i)
+    call1(global_list(c"lcPins"), c"addObject:", win)
+    call1(win, c"makeKeyAndOrderFront:", 0)
+}
+priv fn copy_pin(win: u64) -> bool needs { Mac } { copy_image(prop(win, c"lcImage"), real(win, c"lcScale")) }
+priv fn close_pin(win: u64) needs { Mac } {
+    let _ = Mac.autorelease(Mac.retain(win))
+    if cfg().esc_copies_clipboard { let _ = copy_pin(win) }
+    call(win, c"close")
+    call1(global_list(c"lcPins"), c"removeObject:", win)
+}
+@c_fn("lc_pin_event")
+pub fn lc_pin_event(this: u64, cmd: u64, event: u64) {
+    provide { Mac } {
+        if cmd == sel(c"cancelOperation:") {
+            close_pin(this)
+        } else if cmd == sel(c"scrollWheel:") {
+            let a = num(this, c"alphaValue") + num(event, c"scrollingDeltaY") * 0.01
+            call_num(this, c"setAlphaValue:", std.f64.clamp(a, 0.2, 1.0))
+        } else if key_code(event) == KEY_ESC {
+            close_pin(this)
+        } else if msg(event, c"modifierFlags") & CMD != 0 {
+            if std.text.lower(text_of(msg(event, c"charactersIgnoringModifiers"))) == "c" {
+                let _ = copy_pin(this)
+                notify("Copied")
+            }
+        }
+    }
+}
+
+// ---- Thumbnail ----
+
+priv fn close_thumbnail() needs { Mac } {
+    call(global(c"lcThumbTimer"), c"invalidate")
+    set_global(c"lcThumbTimer", 0)
+    hide(global(c"lcThumb"))
+    set_global(c"lcThumb", 0)
+}
+priv fn small_button(card: u64, title: std.ffi.CStr, r: Rect, h: u64, action: std.ffi.CStr) needs { Mac } {
+    call1(push_button(card, title, r, h, action), c"setControlSize:", 1)
+}
+/// A small preview in the bottom right corner.
+pub fn show_thumbnail(image: u64, scale: f64) needs { Mac } {
+    if image == 0 { return }
+    close_thumbnail()
+    let t = new(c"LancetThumb")
+    set_prop(t, c"lcImage", image)
+    set_real(t, c"lcScale", scale)
+
+    let area = work_area()
+    let w = 248.0
+    let h = 172.0
+    let win = window_new(c"NSPanel", rect(area.max_x() - w - 20.0, area.y + 20.0, w, h), 128)
+    float_window(win, 3)
+    call1(win, c"setAppearance:", dark())
+    set_prop(win, c"lcHandler", t)
+    let card = view_new(c"NSView", rect(0.0, 0.0, w, h))
+    backdrop(card, rgb(0.165, 0.165, 0.184, 0.96))
+    round_layer(card, 12.0)
+    call1(layer(card), c"setMasksToBounds:", 1)
+    border(card, 1.0, white(1.0, 0.16))
+    call1(win, c"setContentView:", card)
+
+    let picture = view_new(c"NSButton", rect(8.0, 38.0, w - 16.0, h - 46.0))
+    call1(picture, c"setBordered:", 0)
+    call1(picture, c"setImage:", image)
+    call1(picture, c"setImageScaling:", 3)
+    aim(picture, t, c"openInEditor:")
+    add(card, picture)
+    small_button(card, c"Edit", rect(10.0, 8.0, 62.0, 24.0), t, c"openInEditor:")
+    small_button(card, c"Copy", rect(78.0, 8.0, 64.0, 24.0), t, c"copyAndDismiss:")
+    let x = view_new(c"NSButton", rect(w - 30.0, 9.0, 22.0, 22.0))
+    call1(x, c"setBordered:", 0)
+    call1(x, c"setImage:", icon(c"xmark.circle.fill", 14.0, REGULAR))
+    call1(x, c"setContentTintColor:", white(0.65, 1.0))
+    aim(x, t, c"closeOnly:")
+    add(card, x)
+    set_global(c"lcThumb", win)
+    call(win, c"orderFrontRegardless")
+
+    let wait: f64 = match cfg().hide_thumbnail {
+        "3s" => 3.0
+        "5s" => 5.0
+        "10s" => 10.0
+        _ => 0.0
+    }
+    if wait > 0.0 {
+        set_global(c"lcThumbTimer", Mac.d1m2(
+            cls(c"NSTimer"), sel(c"scheduledTimerWithTimeInterval:repeats:block:"), wait, 0,
+            block(Mac.thumb_timer_cb().raw(), 0),
+        ))
+    }
+}
+@c_fn("lc_thumb_timer")
+pub fn lc_thumb_timer(b: u64, timer: u64) {
+    provide { Mac } { close_thumbnail() }
+}
+@c_fn("lc_thumb_action")
+pub fn lc_thumb_action(this: u64, cmd: u64, sender: u64) {
+    provide { Mac } {
+        // The buttons go away with the window, while one of them is still being clicked.
+        let _ = Mac.autorelease(Mac.retain(this))
+        let _ = Mac.autorelease(Mac.retain(sender))
+        let image = prop(this, c"lcImage")
+        let scale = real(this, c"lcScale")
+        close_thumbnail()
+        if cmd == sel(c"openInEditor:") {
+            open_editor(image, scale)
+        } else if cmd == sel(c"copyAndDismiss:") {
+            let _ = copy_image(image, scale)
+            notify("Copied")
+        }
+    }
+}
+
+pub fn install_pin_classes() needs { Mac } {
+    let p = class_begin(c"LancetPin", c"NSPanel")
+    method(p, c"canBecomeKeyWindow", BOOL, Mac.yes_cb().raw())
+    let a = Mac.pin_event_cb().raw()
+    method(p, c"cancelOperation:", VOID_OBJ, a)
+    method(p, c"keyDown:", VOID_OBJ, a)
+    method(p, c"scrollWheel:", VOID_OBJ, a)
+    Mac.register_class(p)
+
+    let t = class_begin(c"LancetThumb", c"NSObject")
+    let b = Mac.thumb_action_cb().raw()
+    method(t, c"openInEditor:", VOID_OBJ, b)
+    method(t, c"copyAndDismiss:", VOID_OBJ, b)
+    method(t, c"closeOnly:", VOID_OBJ, b)
+    Mac.register_class(t)
+}

@@ -244,7 +244,7 @@ priv fn hint(v: u64, text: str, x: f64, y: f64) needs { Mac } {
 }
 
 @c_fn("lc_overlay_draw")
-pub fn lc_overlay_draw(this: u64, cmd: u64, dirty: Rect) {
+pub fn lc_overlay_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
     provide { Mac } {
         let b = bounds(this)
         let img = prop(this, c"lcImage")

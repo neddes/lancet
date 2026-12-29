@@ -1,0 +1,658 @@
+namespace lancet
+
+// The settings window: a sidebar with four tabs, and the drawn controls inside them.
+//
+// Every control is a `LancetControl` with a kind, the setting it belongs to and a value. A click
+// changes the value, redraws, and ends in `changed`, which writes the setting.
+
+priv fn side() -> u64 needs { Mac } { rgb(0.075, 0.075, 0.086, 1.0) }
+priv fn surface() -> u64 needs { Mac } { rgb(0.090, 0.090, 0.102, 1.0) }
+priv fn raised() -> u64 needs { Mac } { rgb(0.155, 0.155, 0.175, 1.0) }
+priv fn line_color() -> u64 needs { Mac } { white(1.0, 0.095) }
+priv fn text_color() -> u64 needs { Mac } { rgb(0.933, 0.933, 0.945, 1.0) }
+priv fn muted() -> u64 needs { Mac } { rgb(0.565, 0.565, 0.605, 1.0) }
+priv fn red(a: f64) -> u64 needs { Mac } { rgb(0.941, 0.180, 0.247, a) }
+
+// ---- Controls ----
+
+// What a control looks like.
+priv const TAB: u64 = 0
+priv const FOLDER: u64 = 1
+priv const CHECK: u64 = 2
+priv const SEGMENT: u64 = 3
+priv const CARD: u64 = 4
+priv const SWITCH: u64 = 5
+
+/// What a control changes. The number is what the control carries around.
+@derive(Copy, Eq)
+priv enum Setting {
+    Tab, Background, Folder, Format, Downscale, Speed, AfterShow, AfterCopy, AfterSave, EscCopies, AtLogin, Crosshair,
+    Sound, Retina,
+}
+priv const SETTINGS: [Setting; 14] = [
+    .Tab, .Background, .Folder, .Format, .Downscale, .Speed, .AfterShow, .AfterCopy, .AfterSave, .EscCopies, .AtLogin,
+    .Crosshair, .Sound, .Retina,
+]
+
+priv struct Backing { pub key: str, pub title: std.ffi.CStr }
+priv const BACKINGS: [Backing; 4] = [
+    Backing { key: "wallpaper", title: c"Wallpaper" },
+    Backing { key: "transparent", title: c"Transparent" },
+    Backing { key: "solid", title: c"Solid Color" },
+    Backing { key: "trim", title: c"Trim shadow" },
+]
+
+/// `value`: on or off, the chosen segment, or the chosen tab. `index` tells tabs and cards apart.
+priv fn control(p: u64, parent: u64, r: Rect, kind: u64, s: Setting, text: u64, index: u64, value: u64) -> u64 needs { Mac } {
+    let v = view_new(c"LancetControl", r)
+    set_word(v, c"lcKind", kind)
+    for i in 0..SETTINGS.len() { if SETTINGS[i] == s { set_word(v, c"lcSetting", i) } }
+    set_prop(v, c"lcText", text)
+    set_word(v, c"lcIndex", index)
+    set_word(v, c"lcValue", value)
+    set_word(v, c"lcPrefs", p)
+    add(parent, v)
+    v
+}
+priv fn bit(on: bool) -> u64 { if on { 1 } else { 0 } }
+
+@c_fn("lc_control_draw")
+pub fn lc_control_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
+    provide { Mac } {
+        let b = bounds(this)
+        let text = prop(this, c"lcText")
+        let value = prop(this, c"lcValue")
+        match prop(this, c"lcKind") {
+            0 => draw_tab(b, prop(this, c"lcIndex"), text, value == prop(this, c"lcIndex"))
+            1 => draw_folder(b, text)
+            2 => draw_check(b, text, value != 0)
+            3 => draw_segment(b, text, value)
+            4 => draw_backing(b, prop(this, c"lcIndex"), text, value != 0)
+            _ => draw_switch(value != 0)
+        }
+    }
+}
+@c_fn("lc_control_mouse")
+pub fn lc_control_mouse(this: u64, cmd: u64, event: u64) {
+    provide { Mac } {
+        // Switching tabs throws controls away, perhaps this one.
+        let _ = Mac.autorelease(Mac.retain(this))
+        let value = prop(this, c"lcValue")
+        match prop(this, c"lcKind") {
+            2 | 5 => value = if value == 0 { 1 } else { 0 }
+            3 => {
+                let n = count(prop(this, c"lcText"))
+                let part = event_point(this, event).x / std.f64.max(1.0, bounds(this).w) * n.to_f64()
+                value = std.f64.clamp(std.f64.floor(part), 0.0, n.to_f64() - 1.0).to_u64()
+            }
+            _ => value = prop(this, c"lcIndex")
+        }
+        if prop(this, c"lcKind") != CARD { set_word(this, c"lcValue", value) }
+        redraw(this)
+        changed(prop(this, c"lcPrefs"), SETTINGS[prop(this, c"lcSetting")], value)
+    }
+}
+
+priv fn centered(text: u64, x: f64, h: f64, style: u64) needs { Mac } {
+    draw_text(text, x, std.f64.floor((h - measure(text, style).y) * 0.5) + 0.5, style)
+}
+priv const TAB_ICONS: [std.ffi.CStr; 4] = [c"slider.horizontal.3", c"keyboard", c"arrow.up.to.line", c"terminal"]
+priv fn draw_tab(b: Rect, i: u64, text: u64, on: bool) needs { Mac } {
+    if on { pill(b.inset(0.5, 0.5), 8.0, raised(), white(1.0, 0.08), 0.75) }
+    let color = if on { text_color() } else { muted() }
+    draw_symbol(TAB_ICONS[i], 13.5, if on { SEMIBOLD } else { REGULAR }, color, 12.0, b.h)
+    centered(text, 36.0, b.h, attrs(font(13.0, if on { MEDIUM } else { REGULAR }), color))
+}
+priv fn draw_folder(b: Rect, text: u64) needs { Mac } {
+    pill(b.inset(0.5, 0.5), 7.0, raised(), line_color(), 0.85)
+    draw_symbol(c"folder", 12.5, MEDIUM, muted(), 10.0, b.h)
+    let at = rect(30.0, std.f64.floor((b.h - 16.0) * 0.5) + 0.5, b.w - 52.0, 16.0)
+    draw_text_in(text, at, attrs_para(font(12.0, MEDIUM), text_color(), 4, 5))
+    draw_symbol(c"chevron.down", 9.5, SEMIBOLD, muted(), 9.0 - b.w, b.h)
+}
+priv fn draw_check(b: Rect, text: u64, on: bool) needs { Mac } {
+    let r = rect(16.0, std.f64.floor((b.h - 16.0) * 0.5), 16.0, 16.0)
+    if on {
+        fill_round(r, 4.5, text_color())
+        let p = path()
+        width(p, 1.85)
+        round_caps(p)
+        round_joins(p)
+        elbow(p, pt(r.x + 3.8, r.y + 8.0), pt(r.x + 6.8, r.y + 4.8), pt(r.x + 12.2, r.y + 11.4))
+        stroke_with(side())
+        stroke(p)
+    } else {
+        pill(r, 4.5, white(1.0, 0.06), white(1.0, 0.20), 1.0)
+    }
+    centered(text, 42.0, b.h, attrs(font(12.5, REGULAR), text_color()))
+}
+priv fn draw_segment(b: Rect, names: u64, chosen: u64) needs { Mac } {
+    pill(b.inset(0.5, 0.5), 7.0, rgb(0.075, 0.075, 0.088, 1.0), line_color(), 0.75)
+    let pad = 2.5
+    let w = (b.w - pad * 2.0) / count(names).to_f64()
+    let h = b.h - pad * 2.0
+    for i in 0..count(names) {
+        let r = rect(pad + i.to_f64() * w, pad, w, h)
+        let on = i == chosen
+        if on { pill(r, 5.0, rgb(0.22, 0.22, 0.25, 1.0), white(1.0, 0.12), 0.6) }
+        let style = attrs_para(
+            font(11.5, if on { MEDIUM } else { REGULAR }), if on { text_color() } else { muted() }, 1, 0,
+        )
+        draw_text_in(at(names, i), rect(r.x, r.y + std.f64.floor((h - 15.0) * 0.5), w, 16.0), style)
+    }
+}
+priv fn draw_switch(on: bool) needs { Mac } {
+    fill_round(rect(0.0, 2.0, 36.0, 20.0), 10.0, if on { red(1.0) } else { white(1.0, 0.16) })
+    fill_oval(rect(if on { 18.0 } else { 2.0 }, 4.0, 16.0, 16.0), plain_white())
+}
+
+/// A small window on the background it stands for.
+priv fn draw_backing(b: Rect, i: u64, title: u64, on: bool) needs { Mac } {
+    let r = rect(2.0, 26.0, b.w - 4.0, b.h - 28.0)
+    let shape = round_rect(r, 9.0)
+    save_state()
+    clip_to(shape)
+    match i {
+        0 => {
+            gradient_in(gradient([rgb(0.13, 0.17, 0.28, 1.0), rgb(0.22, 0.28, 0.42, 1.0), rgb(0.32, 0.38, 0.50, 1.0)]), r, -90.0)
+            let hills = path()
+            move_to(hills, r.x, r.y)
+            let ridge: [Pt; 5] = [pt(0.0, 0.42), pt(0.28, 0.64), pt(0.56, 0.36), pt(0.82, 0.60), pt(1.0, 0.40)]
+            for p in ridge { line_to(hills, r.x + r.w * p.x, r.y + r.h * p.y) }
+            line_to(hills, r.max_x(), r.y)
+            call(hills, c"closePath")
+            fill_with(rgb(0.10, 0.13, 0.21, 0.86))
+            fill(hills)
+        }
+        1 => {
+            fill_with(rgb(0.18, 0.18, 0.20, 1.0))
+            Mac.rect_fill(r)
+            fill_with(rgb(0.25, 0.25, 0.28, 1.0))
+            for y in 0..std.f64.ceil(r.h / 8.0).to_u64() {
+                for x in 0..std.f64.ceil(r.w / 8.0).to_u64() {
+                    if (x + y) % 2 == 0 { Mac.rect_fill(rect(r.x + x.to_f64() * 8.0, r.y + y.to_f64() * 8.0, 8.0, 8.0)) }
+                }
+            }
+        }
+        _ => {
+            fill_with(if i == 2 { rgb(0.71, 0.76, 0.78, 1.0) } else { rgb(0.10, 0.10, 0.12, 1.0) })
+            Mac.rect_fill(r)
+        }
+    }
+
+    let w = r.w * 0.56
+    let h = r.h * 0.56
+    let m = rect(r.mid_x() - w * 0.5, r.mid_y() - h * 0.5, w, h)
+    save_state()
+    if i != 3 { shadow(0.36, 9.0, -3.0) }
+    fill_round(m, 4.5, white(0.97, 1.0))
+    restore_state()
+    if i == 3 {
+        let o = m.inset(-4.5, -4.5)
+        let arm = 7.5
+        let p = path()
+        width(p, 1.4)
+        elbow(p, pt(o.x, o.max_y() - arm), pt(o.x, o.max_y()), pt(o.x + arm, o.max_y()))
+        elbow(p, pt(o.max_x() - arm, o.max_y()), pt(o.max_x(), o.max_y()), pt(o.max_x(), o.max_y() - arm))
+        elbow(p, pt(o.max_x(), o.y + arm), pt(o.max_x(), o.y), pt(o.max_x() - arm, o.y))
+        elbow(p, pt(o.x + arm, o.y), pt(o.x, o.y), pt(o.x, o.y + arm))
+        stroke_with(white(0.86, 1.0))
+        stroke(p)
+    }
+    let dots = [rgb(1.0, 0.37, 0.34, 1.0), rgb(1.0, 0.74, 0.18, 1.0), rgb(0.15, 0.79, 0.25, 1.0)]
+    for d in 0..dots.len() { fill_oval(rect(m.x + 6.5 + d.to_f64() * 6.8, m.max_y() - 9.5, 4.4, 4.4), dots[d]) }
+    fill_round(rect(m.max_x() - 19.0, m.y + 6.0, 13.0, 6.0), 2.0, rgb(0.10, 0.36, 0.30, 1.0))
+    restore_state()
+
+    let ring = if on { round_rect(r.inset(0.5, 0.5), 9.0) } else { shape }
+    stroke_with(if on { white(0.95, 0.92) } else { white(1.0, 0.12) })
+    width(ring, if on { 1.75 } else { 1.0 })
+    stroke(ring)
+    draw_text(title, 4.0, 4.0, attrs(font(12.0, if on { MEDIUM } else { REGULAR }), if on { text_color() } else { muted() }))
+}
+
+// ---- Recording a shortcut ----
+
+priv fn recorder(parent: u64, r: Rect, a: Action) needs { Mac } {
+    let v = view_new(c"LancetRecorder", r)
+    set_word(v, c"lcAction", a.id())
+    add(parent, v)
+}
+priv fn recorder_action(v: u64) -> Action needs { Mac } { action_of(prop(v, c"lcAction")) ?? .Fullscreen }
+priv fn record(v: u64, on: bool) needs { Mac } {
+    set_word(v, c"lcRecording", bit(on))
+    redraw(v)
+}
+priv fn assign(v: u64, k: HotkeyBinding) needs { Mac } {
+    let a = recorder_action(v)
+    edit_cfg() { s => a.bind(mut s.hotkeys, k) }
+    record(v, false)
+    save_cfg()
+}
+
+@c_fn("lc_recorder_draw")
+pub fn lc_recorder_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
+    provide { Mac } {
+        let b = bounds(this)
+        let line = std.f64.floor((b.h - 15.0) * 0.5)
+        if prop(this, c"lcRecording") != 0 {
+            pill(b.inset(0.5, 0.5), 6.0, red(0.18), red(1.0), 1.25)
+            draw_text_in(lit(c"Press keys…"), rect(4.0, line, b.w - 8.0, 16.0), attrs_para(font(11.5, MEDIUM), plain_white(), 1, 0))
+            return
+        }
+        let k = recorder_action(this).key(cfg().hotkeys)
+        if k.key_code < 0 {
+            let r = rect(b.w - 74.0, 1.0, 73.0, b.h - 2.0)
+            pill(r, 6.0, white(1.0, 0.05), white(1.0, 0.10), 0.75)
+            draw_text_in(lit(c"Record"), rect(r.x, line, r.w, 16.0), attrs_para(font(11.5, REGULAR), muted(), 1, 0))
+            return
+        }
+        // One cap per key, from the right.
+        let caps = shortcut_caps(k)
+        let style = attrs(font(11.5, MEDIUM), text_color())
+        let h = 22.0
+        let y = std.f64.floor((b.h - h) * 0.5)
+        let x = b.w
+        for i in 0..caps.len() {
+            let cap = ns(caps[caps.len() - 1 - i])
+            let s = measure(cap, style)
+            let w = std.f64.max(22.0, std.f64.ceil(s.x) + 10.0)
+            x -= w
+            pill(rect(x, y, w, h).inset(0.5, 0.5), 5.0, white(1.0, 0.08), white(1.0, 0.14), 0.75)
+            draw_text(cap, x + std.f64.floor((w - s.x) * 0.5), y + std.f64.floor((h - s.y) * 0.5) + 0.5, style)
+            x -= 4.0
+        }
+    }
+}
+@c_fn("lc_recorder_event")
+pub fn lc_recorder_event(this: u64, cmd: u64, event: u64) {
+    provide { Mac } {
+        let recording = prop(this, c"lcRecording") != 0
+        if cmd == sel(c"mouseDown:") {
+            if !recording { call1(msg(this, c"window"), c"makeFirstResponder:", this) }
+            record(this, !recording)
+        } else if cmd == sel(c"rightMouseDown:") {
+            assign(this, HotkeyBinding {})
+        } else if !recording {
+            call_super1(c"LancetRecorder", this, cmd, event)
+        } else if key_code(event) == KEY_ESC {
+            record(this, false)
+        } else if key_code(event) == KEY_DELETE {
+            assign(this, HotkeyBinding {})
+        } else {
+            // Carbon numbers the modifiers differently.
+            let held = msg(event, c"modifierFlags")
+            let mods: u32 = 0
+            if held & CMD != 0 { mods |= 256 }
+            if held & SHIFT != 0 { mods |= 512 }
+            if held & OPTION != 0 { mods |= 2048 }
+            if held & CONTROL != 0 { mods |= 4096 }
+            if mods == 0 { Mac.beep() } else { assign(this, HotkeyBinding { key_code: key_code(event).to_i32(), modifiers: mods }) }
+        }
+    }
+}
+@c_fn("lc_recorder_leave")
+pub fn lc_recorder_leave(this: u64, cmd: u64) -> bool {
+    provide { Mac } {
+        record(this, false)
+        let to: [u64; 2] = [this, Mac.superclass(cls(c"LancetRecorder"))]
+        Mac.super_flag(to, cmd)
+    }
+}
+
+// ---- The window ----
+
+priv const WIDE: f64 = 856.0
+priv const TALL: f64 = 656.0
+priv const SIDE: f64 = 186.0
+/// The part to the right of the sidebar, and its margin.
+priv const PANE: f64 = 670.0
+priv const PAD: f64 = 30.0
+priv const COLUMN: f64 = 295.0
+priv const RIGHT: f64 = 345.0
+
+priv fn prefs_new() -> u64 needs { Mac } {
+    let v = work_area()
+    // Titled, closable, content under the title bar.
+    let win = window_new(c"NSWindow", rect(v.mid_x() - WIDE * 0.5, v.mid_y() - TALL * 0.5, WIDE, TALL), 32771)
+    call1(win, c"setTitle:", lit(c"Settings"))
+    call1(win, c"setTitleVisibility:", 1)
+    call1(win, c"setTitlebarAppearsTransparent:", 1)
+    call1(win, c"setAppearance:", dark())
+    call1(win, c"setBackgroundColor:", surface())
+    let p = Mac.autorelease(msg1(alloc(c"LancetPrefs"), c"initWithWindow:", win))
+
+    let root = msg(win, c"contentView")
+    backdrop(root, surface())
+    let bar = card_new(rect(0.0, 0.0, SIDE, TALL), side(), 0, 0.0, 0.0)
+    let _ = block_view(bar, rect(SIDE - 1.0, 0.0, 1.0, TALL), line_color())
+    let names = [c"General", c"Hotkeys", c"Uploading", c"Advanced"]
+    let tabs = new(c"NSMutableArray")
+    for i in 0..names.len() {
+        let r = rect(14.0, TALL - 88.0 - i.to_f64() * 42.0, SIDE - 28.0, 36.0)
+        call1(tabs, c"addObject:", control(p, bar, r, TAB, .Tab, lit(names[i]), i, 0))
+    }
+    set_prop(p, c"lcTabs", tabs)
+    let _ = label(bar, lit(c"Lancet 0.1"), rect(22.0, 18.0, 130.0, 16.0), font(11.5, REGULAR), white(0.44, 1.0))
+    add(root, bar)
+    let pane = view_new(c"NSView", rect(SIDE, 0.0, PANE, TALL))
+    add(root, pane)
+    set_prop(p, c"lcPane", pane)
+    p
+}
+
+priv fn open_tab(p: u64, tab: u64) needs { Mac } {
+    set_word(p, c"lcTab", tab)
+    let tabs = prop(p, c"lcTabs")
+    for i in 0..count(tabs) {
+        set_word(at(tabs, i), c"lcValue", tab)
+        redraw(at(tabs, i))
+    }
+    let host = prop(p, c"lcPane")
+    clear_views(host)
+    match tab {
+        0 => general(p, host)
+        1 => shortcuts(p, host)
+        2 => uploading(p, host)
+        _ => advanced(p, host)
+    }
+}
+pub fn show_prefs(tab: u64) needs { Mac } {
+    if global(c"lcPrefs") == 0 { set_global(c"lcPrefs", prefs_new()) }
+    let p = global(c"lcPrefs")
+    open_tab(p, tab)
+    call1(app(), c"activateIgnoringOtherApps:", 1)
+    call1(p, c"showWindow:", 0)
+    bring_forward(msg(p, c"window"))
+}
+pub fn prefs_window() -> u64 needs { Mac } { msg(global(c"lcPrefs"), c"window") }
+
+// ---- Building blocks of a tab ----
+
+priv fn title(host: u64, text: std.ffi.CStr) needs { Mac } {
+    let _ = label(host, lit(text), rect(PAD, TALL - 56.0, 200.0, 26.0), font(20.0, SEMIBOLD), text_color())
+}
+priv fn heading(host: u64, text: std.ffi.CStr, x: f64, y: f64, w: f64) needs { Mac } {
+    let _ = label(host, lit(text), rect(x, y, w, 16.0), font(12.0, MEDIUM), muted())
+}
+priv fn panel(host: u64, r: Rect) -> u64 needs { Mac } {
+    let v = card_new(r, rgb(0.118, 0.118, 0.133, 1.0), line_color(), 11.0, 0.85)
+    add(host, v)
+    v
+}
+priv fn divide(card: u64, y: f64) needs { Mac } {
+    let _ = block_view(card, rect(16.0, y, bounds(card).w - 32.0, 1.0), white(1.0, 0.065))
+}
+priv fn name(card: u64, text: std.ffi.CStr, x: f64, y: f64, w: f64, h: f64) needs { Mac } {
+    let _ = label(card, lit(text), rect(x, y, w, h), font(12.5, REGULAR), text_color())
+}
+priv fn note(card: u64, text: std.ffi.CStr, r: Rect, size: f64) -> u64 needs { Mac } {
+    label(card, lit(text), r, font(size, REGULAR), muted())
+}
+@derive(Copy)
+priv struct Shortcut { pub name: std.ffi.CStr, pub action: Action }
+priv fn shortcut_rows(card: u64, rows: [Shortcut], from: f64, by: f64) needs { Mac } {
+    let w = bounds(card).w
+    for i in 0..rows.len() {
+        let y = from - i.to_f64() * by
+        name(card, rows[i].name, 16.0, y + 10.0, w - 144.0, 17.0)
+        recorder(card, rect(w - 126.0, y + 7.0, 110.0, 24.0), rows[i].action)
+        if i + 1 < rows.len() { divide(card, y - 1.0) }
+    }
+}
+/// `20.000 px`, written the way the Mac writes numbers.
+priv fn pixels_text(n: u32) -> str needs { Mac } {
+    "${text_of(msg2(cls(c"NSNumberFormatter"), c"localizedStringFromNumber:numberStyle:", boxed_int(n.to_u64()), 1))} px"
+}
+priv fn format_note(png: bool) -> std.ffi.CStr { if png { c"Lossless PNG" } else { c"JPEG photos, PNG UI" } }
+
+// ---- The tabs ----
+
+priv fn general(p: u64, host: u64) needs { Mac } {
+    let s = cfg()
+    title(host, c"General")
+    heading(host, c"Window background", PAD, TALL - 86.0, 200.0)
+    let cards = new(c"NSMutableArray")
+    let cw = 142.0
+    let cy = TALL - 208.0
+    for i in 0..BACKINGS.len() {
+        let on = bit(s.window_bg == BACKINGS[i].key)
+        let r = rect(PAD + i.to_f64() * (cw + 14.0), cy, cw, 112.0)
+        call1(cards, c"addObject:", control(p, host, r, CARD, .Background, lit(BACKINGS[i].title), i, on))
+    }
+    set_prop(p, c"lcCards", cards)
+    let top = cy - 22.0
+    let w = COLUMN
+
+    heading(host, c"Files", PAD, top - 16.0, w)
+    let files = panel(host, rect(PAD, top - 196.0, w, 172.0))
+    name(files, c"Save to", 16.0, 137.0, 62.0, 18.0)
+    let folder = msg(ns(s.screenshots_folder), c"stringByAbbreviatingWithTildeInPath")
+    set_prop(p, c"lcFolder", control(p, files, rect(94.0, 131.0, w - 110.0, 30.0), FOLDER, .Folder, folder, 0, 0))
+    divide(files, 118.0)
+    let png = s.save_format == "png"
+    name(files, c"Format", 16.0, 92.0, 110.0, 17.0)
+    set_prop(p, c"lcFormat", note(files, format_note(png), rect(16.0, 72.0, 148.0, 15.0), 11.0))
+    let formats = array([lit(c"PNG"), lit(c"Auto")])
+    let _ = control(p, files, rect(w - 122.0, 76.0, 106.0, 28.0), SEGMENT, .Format, formats, 0, bit(!png))
+    divide(files, 60.0)
+    name(files, c"Downscale Retina to 1×", 16.0, 33.0, 196.0, 17.0)
+    let _ = note(files, c"Half the pixels, smaller files", rect(16.0, 13.0, 196.0, 15.0), 11.0)
+    let _ = control(p, files, rect(w - 52.0, 18.0, 36.0, 24.0), SWITCH, .Downscale, 0, 0, bit(s.downscale_retina))
+
+    heading(host, c"Scrolling capture", PAD, top - 236.0, w)
+    let scroll = panel(host, rect(PAD, top - 360.0, w, 116.0))
+    name(scroll, c"Max height", 16.0, 78.0, 76.0, 18.0)
+    let slider = Mac.d3m2(
+        cls(c"NSSlider"), sel(c"sliderWithValue:minValue:maxValue:target:action:"),
+        s.scroll_max_height.to_f64(), 4000.0, 40000.0, p, sel(c"maxHeightSliderChanged:"),
+    )
+    call_rect(slider, c"setFrame:", rect(94.0, 76.0, w - 184.0, 22.0))
+    add(scroll, slider)
+    let most = label(scroll, ns(pixels_text(s.scroll_max_height)), rect(w - 86.0, 78.0, 70.0, 16.0), digits(11.5, MEDIUM), muted())
+    align(most, 2)
+    set_prop(p, c"lcHeight", most)
+    divide(scroll, 58.0)
+    name(scroll, c"Speed", 16.0, 20.0, 64.0, 18.0)
+    let speeds = array([lit(c"Slow"), lit(c"Medium"), lit(c"Fast")])
+    let speed: u64 = if s.scroll_speed < 45 { 0 } else if s.scroll_speed > 80 { 2 } else { 1 }
+    let _ = control(p, scroll, rect(w - 184.0, 15.0, 168.0, 28.0), SEGMENT, .Speed, speeds, 0, speed)
+
+    heading(host, c"After a screenshot", RIGHT, top - 16.0, w)
+    let after = panel(host, rect(RIGHT, top - 168.0, w, 144.0))
+    let _ = control(p, after, rect(0.0, 108.0, w, 34.0), CHECK, .AfterShow, lit(c"Open in editor"), 0, bit(s.after_show))
+    let _ = control(p, after, rect(0.0, 74.0, w, 34.0), CHECK, .AfterCopy, lit(c"Copy to clipboard"), 0, bit(s.after_copy))
+    let _ = control(p, after, rect(0.0, 40.0, w, 34.0), CHECK, .AfterSave, lit(c"Save to folder"), 0, bit(s.after_save))
+    let _ = control(p, after, rect(0.0, 6.0, w, 34.0), CHECK, .EscCopies, lit(c"Copy & close on Esc"), 0, bit(s.esc_copies_clipboard))
+
+    heading(host, c"Capture shortcuts", RIGHT, top - 206.0, w)
+    shortcut_rows(panel(host, rect(RIGHT, top - 406.0, w, 192.0)), [
+        Shortcut { name: c"Fullscreen", action: .Fullscreen },
+        Shortcut { name: c"Area", action: .Area },
+        Shortcut { name: c"Active Window", action: .ActiveWindow },
+        Shortcut { name: c"Scrolling", action: .Scrolling },
+        Shortcut { name: c"Instant Text/QR", action: .Recognize },
+    ], 152.0, 38.0)
+}
+
+@derive(Copy)
+priv struct Hint { pub what: std.ffi.CStr, pub keys: std.ffi.CStr }
+priv fn shortcuts(p: u64, host: u64) needs { Mac } {
+    title(host, c"Hotkeys")
+    let how = c"Click any shortcut pill, then press new keys. Right-click or Delete clears. Esc cancels."
+    let _ = note(host, how, rect(PAD, TALL - 82.0, PANE - PAD * 2.0, 18.0), 12.0)
+    let _ = push_button(host, c"System Settings…", rect(PANE - PAD - 138.0, TALL - 60.0, 138.0, 28.0), p, c"openSystemKeyboardSettings:")
+    let h = 312.0
+    let top = TALL - 118.0
+    heading(host, c"Global Capture", PAD, top, COLUMN)
+    shortcut_rows(panel(host, rect(PAD, top - h - 8.0, COLUMN, h)), [
+        Shortcut { name: c"Fullscreen", action: .Fullscreen },
+        Shortcut { name: c"Area (Section)", action: .Area },
+        Shortcut { name: c"Repeat Area", action: .RepeatArea },
+        Shortcut { name: c"Any Window", action: .AnyWindow },
+        Shortcut { name: c"Active Window", action: .ActiveWindow },
+        Shortcut { name: c"Scrolling", action: .Scrolling },
+        Shortcut { name: c"Show Lancet", action: .ShowApp },
+        Shortcut { name: c"Instant Text / QR", action: .Recognize },
+    ], h - 39.0, 39.0)
+
+    heading(host, c"Editor & Quick Actions", RIGHT, top, COLUMN)
+    let card = panel(host, rect(RIGHT, top - h - 8.0, COLUMN, h))
+    let hints = [
+        Hint { what: c"Quick Actions Palette", keys: c"⌘ K" },
+        Hint { what: c"Copy & Close", keys: c"ESC" },
+        Hint { what: c"Copy Hovered Color", keys: c"Tab" },
+        Hint { what: c"Arrow / Text / Ruler", keys: c"A / T / D" },
+        Hint { what: c"Magnifier / Blur", keys: c"M / B" },
+        Hint { what: c"Highlighter / Spotlight", keys: c"H / S" },
+        Hint { what: c"Counter / Oval / Line", keys: c"C / O / L" },
+        Hint { what: c"Add Capture / Paste", keys: c"⌘A / ⌘V" },
+    ]
+    for i in 0..hints.len() {
+        let y = h - 39.0 - i.to_f64() * 39.0
+        name(card, hints[i].what, 16.0, y + 10.0, COLUMN - 114.0, 18.0)
+        align(label(card, lit(hints[i].keys), rect(COLUMN - 102.0, y + 10.0, 86.0, 18.0), mono(11.5, MEDIUM), muted()), 2)
+        if i + 1 < hints.len() { divide(card, y - 1.0) }
+    }
+}
+
+priv fn uploading(p: u64, host: u64) needs { Mac } {
+    title(host, c"Uploading")
+    let w = PANE - PAD * 2.0
+    let off = c"Uploads stay off until you add a destination. All captures remain local on your Mac."
+    let _ = note(host, off, rect(PAD, TALL - 86.0, w, 18.0), 12.5)
+    let card = panel(host, rect(PAD, TALL - 186.0, w, 80.0))
+    name(card, c"Webhook / S3 endpoint", 16.0, 30.0, 174.0, 18.0)
+    let f = view_new(c"NSTextField", rect(198.0, 26.0, w - 214.0, 28.0))
+    call1(f, c"setPlaceholderString:", lit(c"https://…"))
+    set_text(f, cfg().upload_endpoint)
+    aim(f, p, c"endpointChanged:")
+    add(card, f)
+}
+
+priv fn advanced(p: u64, host: u64) needs { Mac } {
+    let s = cfg()
+    title(host, c"Advanced")
+    let w = PANE - PAD * 2.0
+    let card = panel(host, rect(PAD, TALL - 322.0, w, 240.0))
+    let names = [c"Launch at startup", c"Crosshair guides on Area", c"Play capture sound", c"Copy at Retina (2×)"]
+    let which: [Setting; 4] = [.AtLogin, .Crosshair, .Sound, .Retina]
+    let on = [s.launch_at_startup, s.show_crosshair, s.play_sound, s.copy_as_retina]
+    for i in 0..names.len() {
+        let y = 192.0 - i.to_f64() * 46.0
+        name(card, names[i], 16.0, y + 6.0, 300.0, 18.0)
+        let _ = control(p, card, rect(w - 52.0, y + 2.0, 36.0, 24.0), SWITCH, which[i], 0, 0, bit(on[i]))
+        divide(card, y - 8.0)
+    }
+    let _ = note(card, c"Settings file  •  ~/.config/lancet/settings.json", rect(16.0, 16.0, 360.0, 18.0), 12.0)
+    let _ = push_button(card, c"Show in Finder", rect(w - 128.0, 12.0, 112.0, 26.0), p, c"revealSettings:")
+    let _ = push_button(host, c"Reset Defaults", rect(PAD, TALL - 368.0, 134.0, 28.0), p, c"resetDefaultsClicked:")
+}
+
+// ---- Changes ----
+
+priv fn changed(p: u64, what: Setting, value: u64) needs { Mac } {
+    let on = value != 0
+    match what {
+        .Tab => {
+            open_tab(p, value)
+            return
+        }
+        .Folder => {
+            pick_folder(p)
+            return
+        }
+        .Background => {
+            edit_cfg() { s => s.window_bg = BACKINGS[value].key.clone() }
+            let cards = prop(p, c"lcCards")
+            for i in 0..count(cards) {
+                set_word(at(cards, i), c"lcValue", bit(i == value))
+                redraw(at(cards, i))
+            }
+        }
+        .Format => {
+            edit_cfg() { s => s.save_format = if on { "auto" } else { "png" } }
+            call1(prop(p, c"lcFormat"), c"setStringValue:", lit(format_note(!on)))
+        }
+        .Speed => edit_cfg() { s => s.scroll_speed = if value == 0 { 30 } else if value == 1 { 65 } else { 95 } }
+        .Downscale => edit_cfg() { s => s.downscale_retina = on }
+        .AfterShow => edit_cfg() { s => s.after_show = on }
+        .AfterCopy => edit_cfg() { s => s.after_copy = on }
+        .AfterSave => edit_cfg() { s => s.after_save = on }
+        .EscCopies => edit_cfg() { s => s.esc_copies_clipboard = on }
+        .AtLogin => {
+            edit_cfg() { s => s.launch_at_startup = on }
+            launch_at_login(on)
+        }
+        .Crosshair => edit_cfg() { s => s.show_crosshair = on }
+        .Sound => edit_cfg() { s => s.play_sound = on }
+        .Retina => edit_cfg() { s => s.copy_as_retina = on }
+    }
+    save_cfg()
+}
+priv fn pick_folder(p: u64) needs { Mac } {
+    let panel = msg(cls(c"NSOpenPanel"), c"openPanel")
+    call1(panel, c"setCanChooseDirectories:", 1)
+    call1(panel, c"setCanChooseFiles:", 0)
+    if msg(panel, c"runModal") != 1 { return }
+    let chosen = msg(msg(panel, c"URL"), c"path")
+    if chosen == 0 { return }
+    let folder = text_of(chosen)
+    edit_cfg() { s => s.screenshots_folder = folder.clone() }
+    save_cfg()
+    let button = prop(p, c"lcFolder")
+    set_prop(button, c"lcText", msg(chosen, c"stringByAbbreviatingWithTildeInPath"))
+    redraw(button)
+}
+
+@c_fn("lc_prefs_action")
+pub fn lc_prefs_action(this: u64, cmd: u64, sender: u64) {
+    provide { Mac } {
+        let _ = Mac.autorelease(Mac.retain(sender))
+        if cmd == sel(c"maxHeightSliderChanged:") {
+            let n = (std.f64.round(num(sender, c"doubleValue") / 1000.0) * 1000.0).to_u32()
+            edit_cfg() { s => s.scroll_max_height = n }
+            set_text(prop(this, c"lcHeight"), pixels_text(n))
+            save_cfg()
+        } else if cmd == sel(c"endpointChanged:") {
+            let to = text_of(msg(sender, c"stringValue"))
+            edit_cfg() { s => s.upload_endpoint = to.clone() }
+            save_cfg()
+        } else if cmd == sel(c"openSystemKeyboardSettings:") {
+            open_url(c"x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
+        } else if cmd == sel(c"revealSettings:") {
+            let file = msg1(cls(c"NSURL"), c"fileURLWithPath:", ns(std.path.join(home(), ".config/lancet/settings.json")))
+            call1(msg(cls(c"NSWorkspace"), c"sharedWorkspace"), c"activateFileViewerSelectingURLs:", array([file]))
+        } else {
+            reset_cfg()
+            open_tab(this, prop(this, c"lcTab"))
+            notify("Settings Reset")
+        }
+    }
+}
+
+pub fn install_prefs_classes() needs { Mac } {
+    let v = class_begin(c"LancetControl", c"NSControl")
+    method(v, c"drawRect:", DRAW, Mac.control_draw_cb().raw())
+    method(v, c"mouseDown:", VOID_OBJ, Mac.control_mouse_cb().raw())
+    Mac.register_class(v)
+
+    let r = class_begin(c"LancetRecorder", c"NSView")
+    method(r, c"acceptsFirstResponder", BOOL, Mac.yes_cb().raw())
+    method(r, c"resignFirstResponder", BOOL, Mac.recorder_leave_cb().raw())
+    method(r, c"drawRect:", DRAW, Mac.recorder_draw_cb().raw())
+    let e = Mac.recorder_event_cb().raw()
+    method(r, c"mouseDown:", VOID_OBJ, e)
+    method(r, c"rightMouseDown:", VOID_OBJ, e)
+    method(r, c"keyDown:", VOID_OBJ, e)
+    Mac.register_class(r)
+
+    let p = class_begin(c"LancetPrefs", c"NSWindowController")
+    let a = Mac.prefs_action_cb().raw()
+    method(p, c"maxHeightSliderChanged:", VOID_OBJ, a)
+    method(p, c"endpointChanged:", VOID_OBJ, a)
+    method(p, c"openSystemKeyboardSettings:", VOID_OBJ, a)
+    method(p, c"revealSettings:", VOID_OBJ, a)
+    method(p, c"resetDefaultsClicked:", VOID_OBJ, a)
+    Mac.register_class(p)
+}
