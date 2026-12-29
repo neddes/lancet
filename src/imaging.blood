@@ -312,16 +312,3 @@ pub fn bs_core_find_scroll_overlap(prev: [u8], curr: [u8], width: u32, prev_h: u
 pub fn bs_core_pixelate_region(mut pixels: [u8], width: u32, height: u32, rx: u32, ry: u32, rw: u32, rh: u32, block: u32) {
     pixelate_region(mut pixels, width, height, rx, ry, rw, rh, block)
 }
-
-@export("bs_core_format_hex")
-pub fn bs_core_format_hex(r: u8, g: u8, b: u8, mut out: [u8]) -> u64 {
-    let hex = format_hex_rgb(r, g, b)
-    let bytes = std.bytes.of_str(hex)
-    let n = bytes.len()
-    if n >= out.len() { return 0 }
-    for i in 0..n {
-        out[i] = bytes[i]
-    }
-    out[n] = 0
-    n
-}

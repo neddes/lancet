@@ -65,21 +65,3 @@ pub fn step_zoom(current: f64, zoom_in: bool) -> f64 {
     let next = if zoom_in { current * 1.25 } else { current / 1.25 }
     if next < 0.1 { 0.1 } else if next > 8.0 { 8.0 } else { next }
 }
-
-@export("bs_core_decide_escape")
-pub fn bs_core_decide_escape(is_editing_text: i32, is_cropping: i32, esc_copies: i32) -> i32 {
-    let doc = DocumentState {
-        is_editing_text: is_editing_text != 0
-        is_cropping: is_cropping != 0
-    }
-    match decide_escape(doc, esc_copies != 0) {
-        .CancelActiveEdit => 0
-        .CopyAndClose => 1
-        .CloseOnly => 2
-    }
-}
-
-@export("bs_core_compute_fit_zoom")
-pub fn bs_core_compute_fit_zoom(img_w: f64, img_h: f64, view_w: f64, view_h: f64) -> f64 {
-    compute_fit_zoom(img_w, img_h, view_w, view_h)
-}

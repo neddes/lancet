@@ -333,9 +333,7 @@ pub fn lc_slider_mouse(this: u64, cmd: u64, event: u64) {
 pub fn show_color(e: u64, c: Rgba) needs { Mac } {
     if e == 0 { return }
     backdrop(prop(e, c"lcDot"), ink(c))
-    let out = "#"
-    for part in [c.r, c.g, c.b] { out.push(std.text.fmt_hex_u64_upper(channel(part).to_u64(), 2)) }
-    set_text(prop(e, c"lcHex"), out)
+    set_text(prop(e, c"lcHex"), format_hex_rgb(channel(c.r), channel(c.g), channel(c.b)))
 }
 priv fn refresh_numbers(e: u64) needs { Mac } {
     let c = canvas(prop(e, c"lcCanvas"))

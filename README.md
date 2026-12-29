@@ -94,14 +94,14 @@ lancet config get
 
 ## How it is built
 
-- `package.blood` — Blood package manifest with `Ffi.macos` compiling and linking the native macOS host directly in `blood build`.
+- `package.blood` — Blood package manifest with `Ffi.macos` linking Apple's frameworks.
 - `src/png.blood` — Pure Blood fast Retina PNG encoder (`std.compress.deflate` L1 + `std.hash.crc32` + Sub filter + auto 24-bit RGB + 144 DPI `pHYs` + atomic write).
 - `src/wallpaper.blood` — Pure Blood lazy `std.hot` wallpaper cache + precomputed X-map aspect-fill + analytical rounded-box SDF elevation shadow + anti-aliased corner compositor.
 - `src/ipc.blood` — Pure Blood Unix domain socket daemon (`std.sys.Unix` + `std.sys.Net`) with `0600` permissions and clean standalone fallback.
 - `src/imaging.blood` — Pure Blood pixel kernels: smart edge-snapping ruler, auto PNG/JPEG entropy classifier, scroll-stitch overlap matcher, pixelate kernel, and `#RRGGBB` formatter.
 - `src/settings.blood` & `src/document.blood` — `@derive(std.Json)` settings schema (`~/.config/lancet/settings.json`) and `Esc` copy-and-close state machine.
-- `src/main.blood`, `src/bench.blood`, `src/core_tests.blood` — CLI parser, benchmarks, and 10 Blood unit tests.
-- `macos/bs_*.m` & `macos/lancet_bridge.h` — Objective-C shell for the windows, drawing tools, capture and text recognition (AppKit, ScreenCaptureKit, Apple Vision, Carbon hotkeys).
+- `src/main.blood`, `src/bench.blood`, `src/core_tests.blood` — CLI parser, benchmarks, and 12 Blood unit tests.
+- `src/mac/` — The Mac app itself, also in Blood. It calls Apple's frameworks (AppKit, ScreenCaptureKit, Vision, Carbon hotkeys) directly, without Objective-C, Swift or C in the repo: `objc.blood` sends the messages and builds the classes, `canvas.blood` & `editor.blood` are the editor, `palette.blood` is ⌘K, `prefs.blood` the settings, `overlay.blood` & `capture.blood` the picker and the capture, `scroll.blood` the stitching, `cli.blood` the commands.
 
 ## Build from Source
 
@@ -110,7 +110,7 @@ Requires macOS 15+ (Apple Silicon) and the [Blood](https://blood-lang.org/) comp
 ```sh
 git clone https://github.com/neddes/lancet.git
 cd lancet
-./scripts/build.sh            # run 10 tests, check, lint, and build build/Lancet.app
+./scripts/build.sh            # run 12 tests, check, lint, and build build/Lancet.app
 ./scripts/build.sh --run      # build and launch Lancet.app in the menu bar
 ./scripts/build.sh --install  # build and install into /Applications/Lancet.app
 ```
