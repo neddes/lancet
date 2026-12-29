@@ -1,0 +1,93 @@
+namespace landing
+
+priv fn hero(mut v: web.View<web.NoMsg>) {
+    v.section { v =>
+        v.class("hero")
+        v.div { v =>
+            v.class("intro")
+            v.p { v =>
+                v.class("eyeline")
+                v.a("#pure-blood") { v =>
+                    v.class("blood-mark")
+                    v.raw_html(web.SafeHtml.raw_trusted(r#"<svg width="10" height="14" viewBox="0 0 16 21" aria-hidden="true"><path fill="currentColor" d="M8 0C6 6 0 9 0 13a8 8 0 0 0 16 0c0-4-6-7-8-13Z"/></svg>"#))
+                    v.text("Blood")
+                }
+                v.span { v =>
+                    v.class("metric")
+                    v.el("strong") { v => v.text("0.9 MB") }
+                    v.text(" binary")
+                }
+                v.a("#benchmarks") { v =>
+                    v.class("metric")
+                    v.attr("title", "Median time to encode a 1780×1360 screenshot across 11 runs on an M1 Mac.")
+                    v.el("strong") { v => v.text(png_median()) }
+                    v.text(" PNG encoding")
+                }
+            }
+            v.h1 { v =>
+                v.text("Screenshots for humans ")
+                v.span { v => v.text("& agents.") }
+            }
+        }
+        gallery(mut v)
+        v.div { v =>
+            v.class("workflow")
+            v.p { v =>
+                v.span { v =>
+                    v.class("shortcut")
+                    v.attr("role", "img")
+                    v.aria_label("Shift Command 1")
+                    v.el("kbd") { v => v.text("⇧") }
+                    v.el("kbd") { v => v.text("⌘") }
+                    v.el("kbd") { v => v.text("1") }
+                }
+                v.text(" to capture. Mark it up. ")
+                v.el("kbd") { v => v.text("Esc") }
+                v.text(" to copy.")
+            }
+            v.p { v =>
+                v.text("Your agent gets the same tools ")
+                v.a("#cli") { v => v.text("via the CLI") }
+            }
+            v.el("pre") { v =>
+                v.class("cli-example")
+                v.span { v => v.attr("aria-hidden", "true"); v.text("$ ") }
+                v.el("code") { v => v.text("lancet fullscreen --copy") }
+            }
+            v.div { v =>
+                v.class("hero-actions")
+                repository(false, mut v)
+                v.a("#demo") { v =>
+                    v.raw_html(web.SafeHtml.raw_trusted(r#"<svg width="12" height="14" viewBox="0 0 12 14" fill="currentColor" aria-hidden="true"><path d="M1 1L11 7L1 13Z"/></svg>"#))
+                    v.text("Watch demo · 20s")
+                }
+            }
+            v.p { v =>
+                v.class("requires")
+                v.text("Free and open source")
+                v.el("br") { v => }
+                v.text("macOS 15+ · Apple silicon · ")
+                v.a("https://blood-lang.org/") { v => v.text("Blood compiler") }
+            }
+        }
+    }
+}
+
+priv fn demo(mut v: web.View<web.NoMsg>) {
+    let source = "https://media.lancet.dev/lancet-demo.mp4"
+    v.section { v =>
+        v.id("demo")
+        v.el("video") { v =>
+            v.attr("width", "1600")
+            v.attr("height", "800")
+            v.attr("controls", "")
+            v.attr("playsinline", "")
+            v.attr("preload", "none")
+            v.attr("loading", "lazy")
+            v.attr("poster", "/img/lancet-demo.webp")
+            v.attr("src", source)
+            v.aria_label("Lancet in 20 seconds. Capture a screen, read text and add an arrow from the command line.")
+            v.a(source) { v => v.text("Watch the Lancet demo (MP4)") }
+        }
+    }
+}

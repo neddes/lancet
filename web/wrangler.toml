@@ -8,5 +8,8 @@ routes = [
 ]
 
 [assets]
-directory = "./public"
+directory = "./dist"
 binding = "ASSETS"
+
+[build]
+command = "./build.sh"

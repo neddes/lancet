@@ -1,0 +1,152 @@
+namespace landing
+
+priv fn navigation(mut v: web.View<web.NoMsg>) {
+    v.nav { v =>
+        v.div { v =>
+            v.class("container nav-inner")
+            v.a("/") { v =>
+                v.class("brand")
+                v.img("/favicon.svg", "") { v => }
+                v.text("Lancet")
+            }
+            v.div { v =>
+                v.class("nav-links")
+                v.a("#screenshots") { v => v.class("hide-sm"); v.text("Screenshots") }
+                v.a("#features") { v => v.class("hide-sm"); v.text("Features") }
+                v.a("#benchmarks") { v => v.class("hide-sm"); v.text("Benchmarks") }
+                v.a("#pure-blood") { v => v.class("hide-sm"); v.text("Pure Blood") }
+                v.a("#cli") { v => v.class("hide-sm"); v.text("Agents & CLI") }
+                social_links(mut v)
+            }
+        }
+    }
+}
+
+priv fn engine(mut v: web.View<web.NoMsg>) {
+    v.raw_html(web.SafeHtml.raw_trusted(r##"<section id="pure-blood">
+      <div class="sec-eyebrow">Pure Blood engine</div>
+      <h2>Three Apple parts out.<br />Three <span class="em-accent">.blood</span> files in.</h2>
+      <p class="sec-desc">We rewrote the slowest parts of Lancet from scratch in <a class="ul" href="https://blood-lang.org/" target="_blank" rel="noopener">Blood</a>. No libpng and no zlib.</p>
+      <div class="swaps"><a class="swap" href="https://github.com/neddes/lancet/blob/main/src/png.blood" target="_blank" rel="noopener"><div class="was"><small>Before</small><s>NSBitmapImageRep</s><p>Apple's PNG encoder</p></div><div class="now"><small>Now, pure Blood</small><b>png.blood</b><p>Our own PNG encoder, on Blood's own deflate. 207 lines.</p></div><div class="gain">3.0×<small>faster</small></div></a><a class="swap" href="https://github.com/neddes/lancet/blob/main/src/wallpaper.blood" target="_blank" rel="noopener"><div class="was"><small>Before</small><s>AppKit + NSShadow</s><p>Apple's drawing and shadows</p></div><div class="now"><small>Now, pure Blood</small><b>wallpaper.blood</b><p>Wallpaper, rounded corners and shadow, pixel by pixel. 368 lines.</p></div><div class="gain">8.7×<small>faster</small></div></a><a class="swap" href="https://github.com/neddes/lancet/blob/main/src/ipc.blood" target="_blank" rel="noopener"><div class="was"><small>Before</small><s>A fresh process per command</s><p>Load the whole app every time</p></div><div class="now"><small>Now, pure Blood</small><b>ipc.blood</b><p>A Unix socket straight to the running app. 180 lines.</p></div><div class="gain">3.0×<small>faster</small></div></a></div>
+      <div class="blood-split">
+        <div class="terminal"><div class="term-bar"><div class="dots"><span></span><span></span><span></span></div><span>src/png.blood</span></div><pre class="term-body"><span class="c-cmd">while</span> x &lt; w {
+    <span class="c-cmd">let</span> cr = pixels[s]
+    <span class="c-cmd">let</span> cg = pixels[s + 1]
+    <span class="c-cmd">let</span> cb = pixels[s + 2]
+    raw[d] = <span class="c-flag">sub_u8</span>(cr, pr)
+    raw[d + 1] = <span class="c-flag">sub_u8</span>(cg, pg)
+    raw[d + 2] = <span class="c-flag">sub_u8</span>(cb, pb)
+    pr = cr
+    pg = cg
+    pb = cb
+    s += 4
+    d += 3
+    x += 1
+}</pre></div>
+        <div class="also"><h3>Also written in Blood</h3><ul><li><a href="https://github.com/neddes/lancet/blob/main/src/imaging.blood" target="_blank" rel="noopener"><code>imaging.blood</code></a><span>Pixel ruler, scroll stitching, pixelate, PNG or JPEG choice</span></li><li><a href="https://github.com/neddes/lancet/blob/main/src/main.blood" target="_blank" rel="noopener"><code>main.blood</code></a><span>The whole command line, with every flag</span></li><li><a href="https://github.com/neddes/lancet/blob/main/src/settings.blood" target="_blank" rel="noopener"><code>settings.blood</code></a><span>Settings, checked and saved as JSON</span></li><li><a href="https://github.com/neddes/lancet/blob/main/src/document.blood" target="_blank" rel="noopener"><code>document.blood</code></a><span>What Esc does, and how images fit the window</span></li></ul>
+        <p class="honest">Lancet is written entirely in Blood. Its windows, drawing tools, screen capture and text recognition call Apple’s frameworks directly.</p></div>
+      </div>
+    </section>"##))
+}
+
+priv fn commands(mut v: web.View<web.NoMsg>) {
+    v.raw_html(web.SafeHtml.raw_trusted(r##"<section id="cli">
+      <div class="sec-eyebrow cyan">For agents</div>
+      <h2>Give your agent eyes.</h2>
+      <p class="sec-desc">Claude, Codex, Gemini or your own scripts can use everything Lancet does. Commands go straight to the running app.</p>
+      <div class="cli-split">
+        <div class="terminal">
+          <div class="term-bar">
+            <div class="dots"><span></span><span></span><span></span></div>
+            <span>Socket ~/.config/lancet/lancet.sock</span>
+          </div>
+          <pre class="term-body"><span class="c-dim"># 1. List every window on screen</span>
+<span class="c-cmd">lancet</span> windows <span class="c-flag">--json</span>
+
+<span class="c-dim"># 2. Capture a screen, an area, a window or a whole page</span>
+<span class="c-cmd">lancet</span> fullscreen <span class="c-flag">-o</span> screen.png
+<span class="c-cmd">lancet</span> area <span class="c-flag">--rect</span> 100,100,800,600 <span class="c-flag">--copy</span>
+<span class="c-cmd">lancet</span> window <span class="c-flag">--app</span> <span class="c-str">"Safari"</span> <span class="c-flag">--bg</span> wallpaper <span class="c-flag">-o</span> win.png
+<span class="c-cmd">lancet</span> scrolling <span class="c-flag">--app</span> <span class="c-str">"Safari"</span> <span class="c-flag">-o</span> fullpage.png
+
+<span class="c-dim"># 3. Highlight, point, label, hide and measure</span>
+<span class="c-cmd">lancet</span> annotate win.png \
+  <span class="c-flag">--highlight</span> 120,240,420,28 \
+  <span class="c-flag">--arrow</span> 580,254,480,254 \
+  <span class="c-flag">--text</span> 590,242,<span class="c-str">"Check latency"</span> \
+  <span class="c-flag">--pixelate</span> 80,600,260,36 \
+  <span class="c-flag">--measure</span> 420,420 \
+  <span class="c-flag">-o</span> annotated.png <span class="c-flag">--json</span>
+
+<span class="c-dim"># 4. Read text and QR codes, and where they are</span>
+<span class="c-cmd">lancet</span> ocr screen.png <span class="c-flag">--json</span></pre>
+        </div>
+
+        <div class="terminal">
+          <div class="term-bar">
+            <div class="dots"><span></span><span></span><span></span></div>
+            <span>What comes back</span>
+          </div>
+          <pre class="term-body"><span class="c-dim">// lancet annotate ... --json</span>
+{
+  <span class="c-key">"ok"</span>: <span class="c-flag">true</span>,
+  <span class="c-key">"path"</span>: <span class="c-str">"/tmp/annotated.png"</span>,
+  <span class="c-key">"width_pt"</span>: 1440,
+  <span class="c-key">"height_pt"</span>: 900,
+  <span class="c-key">"scale"</span>: 2,
+  <span class="c-key">"copied"</span>: <span class="c-flag">false</span>
+}
+
+<span class="c-dim">// lancet ocr screen.png --json</span>
+{
+  <span class="c-key">"text"</span>: [<span class="c-str">"Save to"</span>, <span class="c-str">"Format"</span>],
+  <span class="c-key">"boxes"</span>: [
+    { <span class="c-key">"text"</span>: <span class="c-str">"Save to"</span>,
+      <span class="c-key">"x"</span>: 29, <span class="c-key">"y"</span>: 50, <span class="c-key">"w"</span>: 47, <span class="c-key">"h"</span>: 13 },
+    …
+  ]
+}
+
+<span class="c-dim">// and when something is wrong</span>
+{
+  <span class="c-key">"ok"</span>: <span class="c-flag">false</span>,
+  <span class="c-key">"error"</span>: <span class="c-str">"invalid --color 'banana'
+            (expected #RRGGBB)"</span>
+}</pre>
+        </div>
+      </div>
+    </section>"##))
+}
+
+priv fn footer(mut v: web.View<web.NoMsg>) {
+    v.el("footer") { v =>
+        v.div { v =>
+            v.class("container footer-inner")
+            v.div { v =>
+                v.el("strong") { v => v.text("Lancet") }
+                v.text(" — Pure Blood engine, for humans and agents. MIT License.")
+            }
+            v.div { v =>
+                v.class("footer-links")
+                social_links(mut v)
+                v.a("/install.sh") { v => v.text("install.sh") }
+                v.a("https://blood-lang.org/") { v => v.text("Blood Lang") }
+            }
+        }
+    }
+}
+
+priv fn page(mut v: web.View<web.NoMsg>) {
+    navigation(mut v)
+    v.main_el { v =>
+        v.class("container")
+        hero(mut v)
+        demo(mut v)
+        slide(mut v)
+        benchmarks(mut v)
+        engine(mut v)
+        commands(mut v)
+    }
+    footer(mut v)
+}
+

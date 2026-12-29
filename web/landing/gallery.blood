@@ -1,0 +1,64 @@
+namespace landing
+
+priv struct Shot {
+    label: str
+    src: str
+    title: str
+    description: str
+    key: str
+}
+
+priv fn gallery(mut v: web.View<web.NoMsg>) {
+    let shots = Vec.new<Shot>()
+    shots.push(Shot { label: "Editor", src: "/img/01-editor.jpg", title: "Lancet editor.", description: "Arrows, labels and highlights on a screenshot of Lancet’s benchmarks.", key: "Esc" })
+    shots.push(Shot { label: "Menu bar", src: "/img/06-menubar.jpg", title: "Lives in your menu bar.", description: "Every capture is one click or one shortcut away. This menu bar is a mock-up.", key: "⇧⌘1–4" })
+    shots.push(Shot { label: "⌘K palette", src: "/img/02-palette.jpg", title: "Everything behind ⌘K.", description: "Every capture mode and every tool, without touching the mouse.", key: "⌘K" })
+    shots.push(Shot { label: "Made by an agent", src: "/img/05-cli-annotated.jpg", title: "One command made this.", description: "Crop, highlight, arrow and label, all from lancet annotate. No window opened.", key: "CLI" })
+    shots.push(Shot { label: "Settings", src: "/img/03-prefs-general.jpg", title: "Set it once.", description: "Pick the background, the file format and what happens after each shot.", key: "⌘," })
+    shots.push(Shot { label: "Shortcuts", src: "/img/04-prefs-hotkeys.jpg", title: "Your own shortcuts.", description: "Click a shortcut, press new keys, done.", key: "⇧⌘" })
+    v.div { v =>
+        v.id("screenshots")
+        v.class("showcase")
+        v.div { v =>
+            v.class("tabs")
+            v.attr("role", "tablist")
+            v.aria_label("Lancet screenshots")
+            for i in 0u64..shots.len() {
+                v.button { v =>
+                    v.class("tab-btn")
+                    v.client_tab("gallery", "$i", i == 0)
+                    v.text(shots[i].label)
+                }
+            }
+        }
+        for i in 0u64..shots.len() {
+            v.div { v =>
+                v.class("frame-wrap")
+                v.client_tab_panel("gallery", "$i", i == 0)
+                v.div { v =>
+                    v.class("frame-stage")
+                    v.a(shots[i].src) { v =>
+                        v.aria_label("Open full-size screenshot: ${shots[i].label}")
+                        v.img(shots[i].src, shots[i].description) { v =>
+                            v.attr("loading", if i == 0 { "eager" } else { "lazy" })
+                            if i == 0 {
+                                v.attr("fetchpriority", "high")
+                                v.attr("srcset", "/img/editor-960.webp 960w, /img/editor-1960.webp 1960w")
+                                v.attr("sizes", "(max-width: 900px) 96vw, (max-width: 1300px) 57vw, 740px")
+                            }
+                        }
+                    }
+                }
+                v.div { v =>
+                    v.class("frame-caption")
+                    v.div { v =>
+                        v.el("strong") { v => v.text(shots[i].title) }
+                        v.text(" ")
+                        v.text(shots[i].description)
+                    }
+                    v.el("kbd") { v => v.class("kbd"); v.text(shots[i].key) }
+                }
+            }
+        }
+    }
+}

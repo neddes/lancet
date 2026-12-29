@@ -1,0 +1,151 @@
+namespace landing
+
+priv struct Result {
+    name: str
+    median: str
+    low: str
+    high: str
+    width: str
+}
+
+priv struct Chart {
+    title: str
+    note: str
+    speedup: str
+    step: u64
+    rows: Vec<Result>
+}
+
+priv fn png_median() -> str { "15.4 ms" }
+
+priv fn measurements() -> Vec<Chart> {
+    let charts = Vec.new<Chart>()
+    let r0 = Vec.new<Result>()
+    r0.push(Result { name: "Blood", median: png_median(), low: "15.2 ms", high: "15.6 ms", width: "8.56%" })
+    r0.push(Result { name: "NSBitmapImageRep", median: "45.8 ms", low: "45.1 ms", high: "46.5 ms", width: "25.44%" })
+    r0.push(Result { name: "ImageIO", median: "93.4 ms", low: "92.4 ms", high: "94.3 ms", width: "51.89%" })
+    charts.push(Chart { title: "PNG encoding", note: "A 1780×1360 screenshot, src/png.blood", speedup: "3.0×", rows: move r0,
+        step: 50 })
+    let r1 = Vec.new<Result>()
+    r1.push(Result { name: "Blood, wallpaper cached", median: "15.8 ms", low: "15.6 ms", high: "16.2 ms", width: "8.78%" })
+    r1.push(Result { name: "AppKit + NSShadow", median: "138.1 ms", low: "136.1 ms", high: "148.9 ms", width: "76.72%" })
+    charts.push(Chart { title: "Wallpaper and shadow", note: "The same screenshot, framed, src/wallpaper.blood", speedup: "8.7×", rows: move r1,
+        step: 50 })
+    let r2 = Vec.new<Result>()
+    r2.push(Result { name: "Blood", median: "189.9 ms", low: "186.1 ms", high: "198.0 ms", width: "21.10%" })
+    r2.push(Result { name: "NSBitmapImageRep", median: "429.6 ms", low: "424.6 ms", high: "446.5 ms", width: "47.73%" })
+    r2.push(Result { name: "ImageIO", median: "703.8 ms", low: "695.8 ms", high: "718.0 ms", width: "78.20%" })
+    charts.push(Chart { title: "PNG encoding at 5K", note: "A 5120×2880 desktop with a photo wallpaper", speedup: "2.3×", rows: move r2,
+        step: 250 })
+    let r3 = Vec.new<Result>()
+    r3.push(Result { name: "Blood, wallpaper cached", median: "303.3 ms", low: "285.9 ms", high: "308.3 ms", width: "33.70%" })
+    r3.push(Result { name: "AppKit + NSShadow", median: "572.2 ms", low: "558.4 ms", high: "594.0 ms", width: "63.58%" })
+    charts.push(Chart { title: "Wallpaper and shadow at 5K", note: "The same 5K desktop, framed", speedup: "1.9×", rows: move r3,
+        step: 250 })
+    let r4 = Vec.new<Result>()
+    r4.push(Result { name: "With the Blood rewrite", median: "55.9 ms", low: "54.5 ms", high: "86.7 ms", width: "31.06%" })
+    r4.push(Result { name: "Before", median: "153.9 ms", low: "151.4 ms", high: "164.8 ms", width: "85.50%" })
+    charts.push(Chart { title: "lancet annotate", note: "Five edits on a Retina image, start to saved PNG", speedup: "2.8×", rows: move r4,
+        step: 50 })
+    let r5 = Vec.new<Result>()
+    r5.push(Result { name: "With the Blood rewrite", median: "35.8 ms", low: "34.3 ms", high: "41.1 ms", width: "19.89%" })
+    r5.push(Result { name: "Before", median: "109.1 ms", low: "105.8 ms", high: "151.8 ms", width: "60.61%" })
+    charts.push(Chart { title: "lancet windows", note: "List every window on screen as JSON", speedup: "3.0×", rows: move r5,
+        step: 50 })
+    charts
+}
+
+priv fn plot(chart: Chart, mut v: web.View<web.NoMsg>) {
+    v.el("figure") { v =>
+        v.class("race")
+        v.el("figcaption") { v =>
+            v.div { v =>
+                v.h3 { v => v.text(chart.title) }
+                v.p { v => v.text(chart.note) }
+            }
+            v.div { v =>
+                v.class("mult")
+                v.text(chart.speedup)
+                v.span { v => v.text("faster") }
+            }
+        }
+        v.div { v =>
+            v.class("plot")
+            for i in 0u64..chart.rows.len() {
+                let row = chart.rows[i]
+                v.div { v =>
+                    v.class(if i == 0 { "lane blood" } else { "lane apple" })
+                    v.attr("tabindex", "0")
+                    v.attr("style", "--w:${row.width}")
+                    v.div { v => v.class("lane-name"); v.text(row.name) }
+                    v.div { v =>
+                        v.class("lane-track")
+                        v.div { v => v.class("lane-bar") }
+                        v.span { v => v.class("lane-val"); v.text(row.median) }
+                    }
+                    v.span { v =>
+                        v.class("tip")
+                        v.text("${row.name}: median ${row.median}, fastest ${row.low}, slowest ${row.high}")
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class("axis")
+            v.attr("aria-hidden", "true")
+            for tick in 0u64..4 {
+                v.span { v =>
+                    let value = chart.step * tick
+                    v.text(if tick == 3 { "$value ms" } else { "$value" })
+                }
+            }
+        }
+    }
+}
+
+priv fn benchmarks(mut v: web.View<web.NoMsg>) {
+    let charts = measurements()
+    v.raw_html(web.SafeHtml.raw_trusted(r##"<section id="benchmarks">
+      <div class="sec-eyebrow">Benchmarks</div>
+      <h2>We swapped Apple's code for Blood.<br />It got faster.</h2>
+      <p class="sec-desc">Same Mac, same pixels in. Shorter bars are better.</p>
+      <div class="key"><span><i class="kb"></i>Pure Blood</span><span><i class="ka"></i>Apple's APIs, or Lancet before the rewrite</span></div>"##))
+    v.div { v =>
+        v.class("races")
+        for i in 0u64..charts.len() { plot(charts[i], mut v) }
+    }
+    v.raw_html(web.SafeHtml.raw_trusted(r##"<div class="kernels"><div class="k-head"><h3>Five operations under 1 ms</h3><p>Average time per operation on an M1 Mac. Scroll stitching checks every row for a match.</p></div><div class="k-grid">
+        <div class="k"><b>1.9<span> µs</span></b><strong>Settings, saved and loaded</strong><code>settings.blood</code></div>
+        <div class="k"><b>6.0<span> µs</span></b><strong>Pixel ruler</strong><code>imaging.blood</code></div>
+        <div class="k"><b>99<span> µs</span></b><strong>PNG or JPEG choice</strong><code>imaging.blood</code></div>
+        <div class="k"><b>958<span> µs</span></b><strong>Scroll stitching</strong><code>imaging.blood</code></div>
+        <div class="k"><b>350<span> µs</span></b><strong>Pixelate a region</strong><code>imaging.blood</code></div></div></div>
+      <div class="numbers"><h3>Measurements and method</h3><div class="tw"><table><thead><tr><th>Test</th><th>Version</th><th>Median</th><th>Fastest</th><th>Slowest</th></tr></thead><tbody>"##))
+    for i in 0u64..charts.len() {
+        for j in 0u64..charts[i].rows.len() {
+            let row = charts[i].rows[j]
+            v.el("tr") { v =>
+                v.el("td") { v => v.text(charts[i].title) }
+                v.el("td") { v => v.text(row.name) }
+                v.el("td") { v => v.text(row.median) }
+                v.el("td") { v => v.text(row.low) }
+                v.el("td") { v => v.text(row.high) }
+            }
+        }
+    }
+    v.raw_html(web.SafeHtml.raw_trusted(r##"</tbody></table></div>
+<p>Measured on a 13-inch M1 MacBook Pro with macOS 27.2.1. Encoding and framing: 11 runs each, taking turns on the same decoded pixels in one process. Commands: 15 runs each, the version from before the rewrite against the current one, on the same file. Both versions of <code>annotate</code> produce identical pixels.</p>
+<p>The first framed shot also has to load your wallpaper, so it takes about as long as AppKit (147 ms). Every shot after that uses the cached copy. The command speedup comes from the Blood socket and PNG encoder together with a process that is already running.</p></div>
+    </section>"##))
+}
+
+test "the comparison charts include every measurement" {
+    let charts = measurements()
+    assert charts.len() == 6
+    let count = 0u64
+    for i in 0u64..charts.len() {
+        assert charts[i].rows.len() >= 2
+        count += charts[i].rows.len()
+    }
+    assert count == 14
+}

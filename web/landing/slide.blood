@@ -1,0 +1,78 @@
+namespace landing
+
+// Everything the app does, on one slide.
+
+priv struct Key { key: str, name: str }
+
+priv fn tool_keys(mut v: web.View<web.NoMsg>) {
+    let keys: Vec<Key> = [
+        Key { key: "A", name: "Arrow" }, Key { key: "T", name: "Text" }, Key { key: "R", name: "Box" },
+        Key { key: "O", name: "Oval" }, Key { key: "L", name: "Line" }, Key { key: "P", name: "Pen" },
+        Key { key: "H", name: "Highlight" }, Key { key: "C", name: "Steps" }, Key { key: "S", name: "Spotlight" },
+        Key { key: "M", name: "Magnify" }, Key { key: "B", name: "Blur" }, Key { key: "D", name: "Ruler" },
+        Key { key: "K", name: "Crop" }, Key { key: "F", name: "Frame" },
+    ]
+    v.div { v =>
+        v.class("tile t-keys")
+        v.el("h3") { v => v.text("One key per tool") }
+        v.el("ul") { v =>
+            for k in keys {
+                v.el("li") { v =>
+                    v.el("kbd") { v => v.text(k.key) }
+                    v.text(k.name)
+                }
+            }
+        }
+    }
+}
+
+priv fn slide(mut v: web.View<web.NoMsg>) {
+    v.section { v =>
+        v.id("features")
+        v.raw_html(web.SafeHtml.raw_trusted(r##"<div class="slide-head"><h2>Everything in Lancet.<br /><span class="em-accent">On one slide.</span></h2></div>"##))
+        v.div { v =>
+            v.class("slide")
+            v.raw_html(web.SafeHtml.raw_trusted(r##"<div class="tile t-hero">
+        <div class="t-name"><img src="/favicon.svg" width="54" height="54" alt="" /><h3>Lancet</h3></div>
+        <p>Capture. Mark up. Paste.</p>
+        <img class="t-editor" src="/img/slide-editor.webp" width="1300" height="759" loading="lazy" decoding="async" alt="The Lancet editor with an arrow, a label and a numbered step on a screenshot" />
+      </div>
+      <div class="tile t-capture">
+        <h3>Four ways to capture</h3>
+        <ul>
+          <li><svg viewBox="0 0 44 32" aria-hidden="true"><rect class="on" x="2" y="2" width="40" height="28" rx="4" /></svg>Screen<kbd>⇧⌘1</kbd></li>
+          <li><svg viewBox="0 0 44 32" aria-hidden="true"><rect x="2" y="2" width="40" height="28" rx="4" /><rect class="on dash" x="10" y="9" width="22" height="14" rx="1" /></svg>Area<kbd>⇧⌘2</kbd></li>
+          <li><svg viewBox="0 0 44 32" aria-hidden="true"><rect x="2" y="2" width="40" height="28" rx="4" /><rect class="on" x="9" y="7" width="26" height="18" rx="3" /><path class="on" d="M9 12h26" /></svg>Window<kbd>⇧⌘3</kbd></li>
+          <li><svg viewBox="0 0 44 32" aria-hidden="true"><rect class="on" x="12" y="2" width="20" height="28" rx="3" /><path class="on" d="M22 9v13m-4-4 4 4 4-4" /></svg>Page<kbd>⇧⌘4</kbd></li>
+        </ul>
+      </div>
+      <div class="tile t-size"><strong>0.9<span>MB</span></strong><p>One binary: app and command line.</p></div>
+      <div class="tile t-esc"><kbd>esc</kbd><div><h3>Copied. Closed.</h3><p>One key and you can paste.</p></div></div>
+      <div class="tile t-blood"><svg viewBox="0 0 16 21" aria-hidden="true"><path fill="currentColor" d="M8 0C6 6 0 9 0 13a8 8 0 0 0 16 0c0-4-6-7-8-13Z" /></svg><div><h3>100% Blood</h3><p>No Objective-C, Swift or C.</p></div></div>
+      <div class="tile t-find">
+        <div class="t-copy"><h3>Agents can find it, then point at it.</h3><p><code>lancet ocr</code> says what the text is and where it is. <code>lancet annotate</code> marks the exact spot.</p></div>
+        <img src="/img/slide-found.webp" width="1280" height="392" loading="lazy" decoding="async" alt="A settings window where the command line highlighted the words Save to, and put a box and an arrow at Copy and close on Esc" />
+      </div>
+      <div class="tile t-palette"><h3><kbd>⌘K</kbd> Every action</h3><img src="/img/slide-palette.webp" width="720" height="649" loading="lazy" decoding="async" alt="The Quick Actions palette" /></div>
+      <div class="tile t-scroll"><h3>Whole pages, one picture</h3>
+        <div class="t-page" aria-hidden="true"><div><b></b><i></i><i></i><i class="s"></i><u></u><i></i><i class="s"></i><b></b><i></i><i></i><u class="r"></u><i></i><i class="s"></i></div><span></span></div>
+      </div>
+      <div class="tile t-ruler"><svg viewBox="0 0 150 34" aria-hidden="true"><path d="M2 5v24M148 5v24M2 17h42M106 17h42" /><rect x="47" y="5" width="56" height="24" rx="6" /><text x="75" y="21.5" text-anchor="middle">854 px</text></svg><h3>Ruler that snaps</h3></div>
+      <div class="tile t-colour"><div><i></i><code>#7256DB</code></div><h3><kbd>Tab</kbd> copies the colour</h3></div>
+      <div class="tile t-blur"><div aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><h3>Blur, pixelate, erase</h3></div>"##))
+            tool_keys(mut v)
+            v.raw_html(web.SafeHtml.raw_trusted(r##"<div class="tile t-errors"><h3>Mistakes get an answer</h3>
+        <pre><span class="c-dim">$</span> <span class="c-cmd">lancet</span> fullscreen <span class="c-flag">--json</span>
+{
+  <span class="c-key">"ok"</span>: <span class="c-flag">false</span>,
+  <span class="c-key">"error"</span>: <span class="c-str">"the screen is locked…"</span>
+}</pre></div>
+      <div class="tile t-text"><h3>Copy text and QR codes</h3><p>Read on your Mac, not in a cloud. <kbd>⌃⌥⌘O</kbd></p></div>
+      <div class="tile t-free"><h3>Free and open source</h3><p>MIT licensed. Read every line.</p></div>"##))
+        }
+        v.p { v =>
+            v.class("slide-more")
+            v.text("Also in the box: pin a shot on top of everything, add a second capture to the first, repeat the last area, resize, your wallpaper behind every window, PNG or JPEG picked for you, Retina to 1×, and your own shortcuts.")
+        }
+    }
+}

@@ -1,0 +1,11 @@
+Package {
+    name: "landing"
+    version: "0.1.0"
+    entry: "landing.main"
+    src: "."
+    deps: [
+        Dep { name: "web", caps: [] }
+        Dep { name: "web_build", caps: [.Fs, .Stdio] }
+    ]
+    caps: [.Fs, .Stdio]
+}

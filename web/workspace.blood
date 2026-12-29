@@ -1,0 +1,4 @@
+Workspace {
+    members: ["framework/pkg/web", "framework/pkg/web_build", "landing"]
+    default: ["landing"]
+}

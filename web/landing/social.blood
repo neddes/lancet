@@ -1,0 +1,36 @@
+namespace landing
+
+priv fn profile(mut v: web.View<web.NoMsg>) {
+    v.a("https://x.com/_neddes_") { v =>
+        v.class("social-link")
+        v.attr("target", "_blank")
+        v.attr("rel", "me noopener")
+        v.img("/img/eric.webp", "") { v =>
+            v.attr("width", "17")
+            v.attr("height", "17")
+        }
+        v.text("Twitter")
+    }
+}
+
+priv fn repository(star: bool, mut v: web.View<web.NoMsg>) {
+    v.a("https://github.com/neddes/lancet") { v =>
+        v.class(if star { "social-link" } else { "primary-link" })
+        v.attr("target", "_blank")
+        v.attr("rel", "noopener")
+        if star {
+            v.raw_html(web.SafeHtml.raw_trusted(r#"<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 3.1 6.4 7 1-5.1 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5.1-5 7-1Z"/></svg>"#))
+            v.text("Star on GitHub")
+        } else {
+            v.text("View on GitHub")
+        }
+    }
+}
+
+priv fn social_links(mut v: web.View<web.NoMsg>) {
+    v.div { v =>
+        v.class("social-links")
+        profile(mut v)
+        repository(true, mut v)
+    }
+}

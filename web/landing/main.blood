@@ -1,0 +1,26 @@
+namespace landing
+
+priv fn build() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let site = web_build.Site.new("dist")
+    site.origin = "https://lancet.dev"
+    site.public_dir = "public"
+    site.runtime_file = "framework/js/blood-dom.min.js"
+    site.emit_manifest = false
+    let head = web.Head.new("Lancet: screenshots for humans and agents")
+    head.description = "A native Mac screenshot app with a pure Blood engine. Capture, mark up and press Esc to copy. Agents get the same tools from the command line."
+    head.canonical = site.canonical("/")
+    head.favicon_svg("/favicon.svg")
+    head.style(std.sys.Fs.read_text("style.css")?)
+    head.og = web.OgMeta { site_name: "Lancet", image: site.canonical("/img/01-editor.jpg"), image_width: "2200", image_height: "1729" }
+    head.twitter = web.TwitterMeta { title: head.title.clone(), description: head.description.clone() }
+
+    let v = web.View.new<web.NoMsg>()
+    page(mut v)
+    site.add_page("/", web.Document.from_view(move head, v))
+    let report = site.build()?
+    std.sys.Stdio.write_out(report.format_table())?
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    build()?
+}
