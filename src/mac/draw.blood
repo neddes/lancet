@@ -1,0 +1,385 @@
+namespace lancet
+
+// Colours, paths, text, bitmaps and symbols on top of the message layer.
+
+@derive(Copy, Eq)
+pub struct Rgba { pub r: f64 = 0.0, pub g: f64 = 0.0, pub b: f64 = 0.0, pub a: f64 = 1.0 }
+
+pub fn Rgba.fade(c: Rgba, a: f64) -> Rgba { Rgba { a, ..c } }
+
+pub const ACCENT: Rgba = Rgba { r: 1.0, g: 0.337, b: 0.298 }
+pub const MARKER: Rgba = Rgba { r: 1.0, g: 0.847, b: 0.239 }
+
+pub const REGULAR: f64 = 0.0
+pub const MEDIUM: f64 = 0.23000000417232513
+pub const SEMIBOLD: f64 = 0.30000001192092896
+pub const BOLD: f64 = 0.4000000059604645
+
+pub const COPY: u64 = 1
+pub const OVER: u64 = 2
+pub const ATOP: u64 = 5
+
+pub fn rgb(r: f64, g: f64, b: f64, a: f64) -> u64 needs { Mac } {
+    Mac.d4(cls(c"NSColor"), sel(c"colorWithSRGBRed:green:blue:alpha:"), r, g, b, a)
+}
+pub fn ink(c: Rgba) -> u64 needs { Mac } { rgb(c.r, c.g, c.b, c.a) }
+pub fn white(w: f64, a: f64) -> u64 needs { Mac } { Mac.d2(cls(c"NSColor"), sel(c"colorWithWhite:alpha:"), w, a) }
+pub fn clear() -> u64 needs { Mac } { msg(cls(c"NSColor"), c"clearColor") }
+pub fn plain_white() -> u64 needs { Mac } { msg(cls(c"NSColor"), c"whiteColor") }
+pub fn fill_with(color: u64) needs { Mac } { call(color, c"setFill") }
+pub fn stroke_with(color: u64) needs { Mac } { call(color, c"setStroke") }
+
+priv fn hex_digit(b: u8) -> Option<u32> {
+    if b >= 48 && b <= 57 { return .Some((b - 48).to_u32()) }
+    let l = std.text.ascii_lower(b)
+    if l >= 97 && l <= 102 { return .Some((l - 87).to_u32()) }
+    .None
+}
+
+/// `#RRGGBB` or `RRGGBB`; anything else answers `fallback`.
+pub fn parse_hex(text: str, fallback: Rgba) -> Rgba {
+    let t = text.trim()
+    let at: u64 = if t.starts_with("#") { 1 } else { 0 }
+    if t.len() != at + 6 { return fallback }
+    let v: u32 = 0
+    for i in at..at + 6 {
+        let .Some(d) = hex_digit(t.byte(i)) else { return fallback }
+        v = v * 16 + d
+    }
+    Rgba {
+        r: (v / 65536).to_f64() / 255.0
+        g: (v / 256 % 256).to_f64() / 255.0
+        b: (v % 256).to_f64() / 255.0
+    }
+}
+
+pub fn channel(v: f64) -> u8 { std.f64.round_ties_even(std.f64.clamp(v, 0.0, 1.0) * 255.0).to_u8() }
+
+pub fn save_state() needs { Mac } { call(cls(c"NSGraphicsContext"), c"saveGraphicsState") }
+pub fn restore_state() needs { Mac } { call(cls(c"NSGraphicsContext"), c"restoreGraphicsState") }
+
+/// Sets a drop shadow on the current context. Wrap it in `save_state` / `restore_state`.
+pub fn shadow(alpha: f64, blur: f64, dy: f64) needs { Mac } { call(shadow_new(alpha, blur, dy), c"set") }
+pub fn shadow_new(alpha: f64, blur: f64, dy: f64) -> u64 needs { Mac } {
+    let s = new(c"NSShadow")
+    call1(s, c"setShadowColor:", white(0.0, alpha))
+    call_num(s, c"setShadowBlurRadius:", blur)
+    call_pt(s, c"setShadowOffset:", pt(0.0, dy))
+    s
+}
+
+// ---- Paths ----
+
+pub fn path() -> u64 needs { Mac } { msg(cls(c"NSBezierPath"), c"bezierPath") }
+pub fn round_rect(r: Rect, radius: f64) -> u64 needs { Mac } {
+    Mac.r1d2(cls(c"NSBezierPath"), sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), r, radius, radius)
+}
+pub fn rect_path(r: Rect) -> u64 needs { Mac } { Mac.r1(cls(c"NSBezierPath"), sel(c"bezierPathWithRect:"), r) }
+pub fn oval(r: Rect) -> u64 needs { Mac } { Mac.r1(cls(c"NSBezierPath"), sel(c"bezierPathWithOvalInRect:"), r) }
+pub fn move_to(p: u64, x: f64, y: f64) needs { Mac } { call_pt(p, c"moveToPoint:", pt(x, y)) }
+pub fn line_to(p: u64, x: f64, y: f64) needs { Mac } { call_pt(p, c"lineToPoint:", pt(x, y)) }
+pub fn curve_to(p: u64, end: Pt, c1: Pt, c2: Pt) needs { Mac } {
+    let _ = Mac.p3(p, sel(c"curveToPoint:controlPoint1:controlPoint2:"), end, c1, c2)
+}
+pub fn width(p: u64, w: f64) needs { Mac } { call_num(p, c"setLineWidth:", w) }
+pub fn round_caps(p: u64) needs { Mac } { call1(p, c"setLineCapStyle:", 1) }
+pub fn round_joins(p: u64) needs { Mac } { call1(p, c"setLineJoinStyle:", 1) }
+pub fn fill(p: u64) needs { Mac } { call(p, c"fill") }
+pub fn stroke(p: u64) needs { Mac } { call(p, c"stroke") }
+pub fn clip_to(p: u64) needs { Mac } { call(p, c"addClip") }
+pub fn fill_round(r: Rect, radius: f64, color: u64) needs { Mac } {
+    fill_with(color)
+    fill(round_rect(r, radius))
+}
+pub fn fill_oval(r: Rect, color: u64) needs { Mac } {
+    fill_with(color)
+    fill(oval(r))
+}
+/// Fills a rounded shape, then draws its edge.
+pub fn pill(r: Rect, radius: f64, inside: u64, edge: u64, line: f64) needs { Mac } {
+    let p = round_rect(r, radius)
+    fill_with(inside)
+    fill(p)
+    stroke_with(edge)
+    width(p, line)
+    stroke(p)
+}
+pub fn gradient(colors: [u64]) -> u64 needs { Mac } {
+    Mac.autorelease(msg1(alloc(c"NSGradient"), c"initWithColors:", array(colors)))
+}
+pub fn gradient_in(g: u64, r: Rect, angle: f64) needs { Mac } { let _ = Mac.r1d1(g, sel(c"drawInRect:angle:"), r, angle) }
+
+// ---- Text ----
+
+pub fn font(size: f64, weight: f64) -> u64 needs { Mac } {
+    Mac.d2(cls(c"NSFont"), sel(c"systemFontOfSize:weight:"), size, weight)
+}
+/// System font whose digits all have the same width.
+pub fn digits(size: f64, weight: f64) -> u64 needs { Mac } {
+    Mac.d2(cls(c"NSFont"), sel(c"monospacedDigitSystemFontOfSize:weight:"), size, weight)
+}
+pub fn mono(size: f64, weight: f64) -> u64 needs { Mac } {
+    Mac.d2(cls(c"NSFont"), sel(c"monospacedSystemFontOfSize:weight:"), size, weight)
+}
+pub fn attrs(face: u64, color: u64) -> u64 needs { Mac } {
+    let d = dict()
+    put(d, lit(c"NSFont"), face)
+    put(d, lit(c"NSColor"), color)
+    d
+}
+/// `attrs` with a paragraph style: `align` 0 left, 1 centre; `cut` 5 shortens in the middle.
+pub fn attrs_para(face: u64, color: u64, align: u64, cut: u64) -> u64 needs { Mac } {
+    let p = new(c"NSMutableParagraphStyle")
+    call1(p, c"setAlignment:", align)
+    call1(p, c"setLineBreakMode:", cut)
+    let d = attrs(face, color)
+    put(d, lit(c"NSParagraphStyle"), p)
+    d
+}
+pub fn measure(text: u64, style: u64) -> Pt needs { Mac } { Mac.p0m1(text, sel(c"sizeWithAttributes:"), style) }
+pub fn draw_text(text: u64, x: f64, y: f64, style: u64) needs { Mac } {
+    let _ = Mac.p1m1(text, sel(c"drawAtPoint:withAttributes:"), pt(x, y), style)
+}
+pub fn draw_text_in(text: u64, r: Rect, style: u64) needs { Mac } {
+    let _ = Mac.r1m1(text, sel(c"drawInRect:withAttributes:"), r, style)
+}
+
+// ---- Images ----
+
+pub fn image_rep_size(rep: u64, size: Pt) needs { Mac } { call_pt(rep, c"setSize:", size) }
+
+/// A blank 8-bit RGBA bitmap of `w` by `h` pixels that measures `size` points.
+pub fn bitmap(w: u64, h: u64, size: Pt) -> u64 needs { Mac } {
+    let rep = Mac.bitmap(
+        alloc(c"NSBitmapImageRep"),
+        sel(c"initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:"),
+        0, w, h, 8, 4, true, false, lit(c"NSCalibratedRGBColorSpace"), 0, w * 4, 32,
+    )
+    image_rep_size(rep, size)
+    Mac.autorelease(rep)
+}
+/// Makes `rep` the drawing target until `restore_state`. `smooth` asks for the best scaling.
+pub fn draw_into(rep: u64, smooth: bool) needs { Mac } {
+    save_state()
+    let g = msg1(cls(c"NSGraphicsContext"), c"graphicsContextWithBitmapImageRep:", rep)
+    if smooth { call1(g, c"setImageInterpolation:", 3) }
+    call1(cls(c"NSGraphicsContext"), c"setCurrentContext:", g)
+}
+pub fn image_of(rep: u64, size: Pt) -> u64 needs { Mac } {
+    let img = Mac.autorelease(Mac.p1(alloc(c"NSImage"), sel(c"initWithSize:"), size))
+    call1(img, c"addRepresentation:", rep)
+    img
+}
+pub fn image_from_cg(cg: u64, scale: f64) -> u64 needs { Mac } {
+    if cg == 0 { return 0 }
+    let s = std.f64.max(1.0, scale)
+    image_from_cg_sized(cg, pt(Mac.image_width(cg).to_f64() / s, Mac.image_height(cg).to_f64() / s))
+}
+pub fn image_from_cg_sized(cg: u64, size: Pt) -> u64 needs { Mac } {
+    Mac.autorelease(Mac.m1p1(alloc(c"NSImage"), sel(c"initWithCGImage:size:"), cg, size))
+}
+pub fn image_file(path: str) -> u64 needs { Mac } {
+    if path.is_empty() { return 0 }
+    let img = msg1(alloc(c"NSImage"), c"initWithContentsOfFile:", ns(path))
+    if img == 0 { 0 } else { Mac.autorelease(img) }
+}
+pub fn image_on_clipboard() -> u64 needs { Mac } {
+    let img = msg1(alloc(c"NSImage"), c"initWithPasteboard:", msg(cls(c"NSPasteboard"), c"generalPasteboard"))
+    if img == 0 { 0 } else { Mac.autorelease(img) }
+}
+pub fn image_size(img: u64) -> Pt needs { Mac } { size_of(img, c"size") }
+/// The image's `CGImageRef`, owned by the image.
+pub fn cg_of(img: u64) -> u64 needs { Mac } { msg3(img, c"CGImageForProposedRect:context:hints:", 0, 0, 0) }
+pub fn draw_image(img: u64, into: Rect, from: Rect, op: u64) needs { Mac } {
+    let _ = Mac.r2m1d1(img, sel(c"drawInRect:fromRect:operation:fraction:"), into, from, op, 1.0)
+}
+/// An image that draws itself on demand: `draw(block, rect) -> BOOL`.
+pub fn image_drawn(size: Pt, draw: u64, context: u64) -> u64 needs { Mac } {
+    Mac.p1m2(cls(c"NSImage"), sel(c"imageWithSize:flipped:drawingHandler:"), size, 0, block(draw, context))
+}
+
+pub fn symbol(name: std.ffi.CStr, size: f64, weight: f64) -> u64 needs { Mac } {
+    let n = lit(name)
+    let img = msg2(cls(c"NSImage"), c"imageWithSystemSymbolName:accessibilityDescription:", n, n)
+    if img == 0 { return 0 }
+    let config = Mac.d2(cls(c"NSImageSymbolConfiguration"), sel(c"configurationWithPointSize:weight:"), size, weight)
+    msg1(img, c"imageWithSymbolConfiguration:", config)
+}
+/// A symbol that takes the tint of the control it sits in.
+pub fn icon(name: std.ffi.CStr, size: f64, weight: f64) -> u64 needs { Mac } {
+    let img = symbol(name, size, weight)
+    call1(img, c"setTemplate:", 1)
+    img
+}
+
+/// Draws a symbol in one colour, `x` from the left (or from the right when negative), centred in `h`.
+pub fn draw_symbol(name: std.ffi.CStr, size: f64, weight: f64, color: u64, x: f64, h: f64) needs { Mac } {
+    let img = symbol(name, size, weight)
+    if img == 0 { return }
+    let s = image_size(img)
+    let tinted = image_drawn(s, Mac.tint_cb().raw(), array([img, color]))
+    let left = if x < 0.0 { -x - s.x } else { x }
+    let y = std.f64.floor((h - s.y) * 0.5)
+    let _ = Mac.p1r1(tinted, sel(c"drawAtPoint:fromRect:operation:fraction:"), pt(left, y), Rect {}, OVER, 1.0)
+}
+@c_fn("lc_tint")
+pub fn lc_tint(b: u64, r: Rect) -> bool {
+    provide { Mac } {
+        let pair = captured(b)
+        call_rect(first(pair), c"drawInRect:", r)
+        fill_with(last(pair))
+        Mac.rect_fill_op(r, ATOP)
+        true
+    }
+}
+
+/// The red rounded square with a viewfinder.
+pub fn badge(size: f64) -> u64 needs { Mac } { image_drawn(pt(size, size), Mac.badge_cb().raw(), 0) }
+
+@c_fn("lc_badge")
+pub fn lc_badge(b: u64, r: Rect) -> bool {
+    provide { Mac } {
+        let size = r.w
+        let square = round_rect(r.inset(0.5, 0.5), size * 0.27)
+        let g = gradient([rgb(1.0, 0.47, 0.38, 1.0), rgb(0.85, 0.15, 0.18, 1.0)])
+        let _ = Mac.m1d1(g, sel(c"drawInBezierPath:angle:"), square, -90.0)
+        stroke_with(plain_white())
+        fill_with(plain_white())
+        let v = path()
+        width(v, std.f64.max(1.2, size * 0.085))
+        round_caps(v)
+        corners(v, size * 0.24, size * 0.76, size * 0.37, size * 0.63)
+        stroke(v)
+        fill(oval(rect(size * 0.38, size * 0.38, size * 0.24, size * 0.24)))
+        true
+    }
+}
+/// Four viewfinder corners on the square `a..b`, with arms reaching to `c` and `d`.
+priv fn corners(v: u64, a: f64, b: f64, c: f64, d: f64) needs { Mac } {
+    elbow(v, pt(a, d), pt(a, b), pt(c, b))
+    elbow(v, pt(d, b), pt(b, b), pt(b, d))
+    elbow(v, pt(b, c), pt(b, a), pt(d, a))
+    elbow(v, pt(c, a), pt(a, a), pt(a, c))
+}
+pub fn elbow(p: u64, from: Pt, corner: Pt, to: Pt) needs { Mac } {
+    move_to(p, from.x, from.y)
+    line_to(p, corner.x, corner.y)
+    line_to(p, to.x, to.y)
+}
+
+// ---- Views ----
+
+pub fn bounds(v: u64) -> Rect needs { Mac } { rect_of(v, c"bounds") }
+pub fn redraw(v: u64) needs { Mac } { call1(v, c"setNeedsDisplay:", 1) }
+pub fn add(parent: u64, child: u64) needs { Mac } { call1(parent, c"addSubview:", child) }
+pub fn hide(window: u64) needs { Mac } { call1(window, c"orderOut:", 0) }
+pub fn event_point(this: u64, event: u64) -> Pt needs { Mac } {
+    Mac.p1m1_p(this, sel(c"convertPoint:fromView:"), size_of(event, c"locationInWindow"), 0)
+}
+pub fn clear_views(host: u64) needs { Mac } {
+    let subs = msg(msg(host, c"subviews"), c"copy")
+    let _ = Mac.autorelease(subs)
+    for i in 0..count(subs) { call(at(subs, i), c"removeFromSuperview") }
+}
+pub fn layer(v: u64) -> u64 needs { Mac } {
+    call1(v, c"setWantsLayer:", 1)
+    msg(v, c"layer")
+}
+pub fn backdrop(v: u64, color: u64) needs { Mac } { call1(layer(v), c"setBackgroundColor:", msg(color, c"CGColor")) }
+pub fn border(v: u64, w: f64, color: u64) needs { Mac } {
+    let l = layer(v)
+    call_num(l, c"setBorderWidth:", w)
+    call1(l, c"setBorderColor:", msg(color, c"CGColor"))
+}
+pub fn round_layer(v: u64, radius: f64) needs { Mac } { call_num(layer(v), c"setCornerRadius:", radius) }
+/// A solid line or block.
+pub fn block_view(parent: u64, r: Rect, color: u64) -> u64 needs { Mac } {
+    let v = view_new(c"NSView", r)
+    backdrop(v, color)
+    add(parent, v)
+    v
+}
+
+pub fn label(parent: u64, text: u64, r: Rect, face: u64, color: u64) -> u64 needs { Mac } {
+    let l = msg1(cls(c"NSTextField"), c"labelWithString:", text)
+    call1(l, c"setFont:", face)
+    if color != 0 { call1(l, c"setTextColor:", color) }
+    call_rect(l, c"setFrame:", r)
+    add(parent, l)
+    l
+}
+/// Text alignment of a label: 1 centre, 2 right.
+pub fn align(l: u64, how: u64) needs { Mac } { call1(l, c"setAlignment:", how) }
+pub fn set_text(field: u64, text: str) needs { Mac } { call1(field, c"setStringValue:", ns(text)) }
+pub fn aim(control: u64, target: u64, action: std.ffi.CStr) needs { Mac } {
+    call1(control, c"setTarget:", target)
+    call1(control, c"setAction:", sel(action))
+}
+/// A standard push button.
+pub fn push_button(parent: u64, title: std.ffi.CStr, r: Rect, target: u64, action: std.ffi.CStr) -> u64 needs { Mac } {
+    let b = msg3(cls(c"NSButton"), c"buttonWithTitle:target:action:", lit(title), target, sel(action))
+    call1(b, c"setBezelStyle:", 1)
+    call_rect(b, c"setFrame:", r)
+    add(parent, b)
+    b
+}
+/// A borderless button without a title.
+pub fn hit_area(parent: u64, r: Rect, target: u64, action: std.ffi.CStr) -> u64 needs { Mac } {
+    let b = view_new(c"NSButton", r)
+    call1(b, c"setBordered:", 0)
+    call1(b, c"setTitle:", lit(c""))
+    aim(b, target, action)
+    add(parent, b)
+    b
+}
+pub fn symbol_view(parent: u64, r: Rect, name: std.ffi.CStr, size: f64, weight: f64, tint: u64) needs { Mac } {
+    let v = view_new(c"NSImageView", r)
+    call1(v, c"setImage:", icon(name, size, weight))
+    call1(v, c"setContentTintColor:", tint)
+    add(parent, v)
+}
+
+/// A key drawn as a small cap. Answers the view, already in `parent`.
+pub fn keycap(parent: u64, text: std.ffi.CStr, x: f64, y: f64) -> u64 needs { Mac } {
+    let t = lit(text)
+    let w = std.f64.max(22.0, std.f64.ceil(measure(t, attrs(font(11.0, MEDIUM), white(0.86, 1.0))).x) + 12.0)
+    let v = view_new(c"NSView", rect(x, y, w, 21.0))
+    backdrop(v, white(1.0, 0.08))
+    round_layer(v, 5.0)
+    border(v, 0.75, white(1.0, 0.12))
+    align(label(v, t, rect(0.0, 3.0, w, 15.0), font(11.0, MEDIUM), white(0.88, 1.0)), 1)
+    add(parent, v)
+    v
+}
+
+pub fn dark() -> u64 needs { Mac } {
+    msg1(cls(c"NSAppearance"), c"appearanceNamed:", constant(c"NSAppearanceNameDarkAqua"))
+}
+pub fn main_screen() -> u64 needs { Mac } { msg(cls(c"NSScreen"), c"mainScreen") }
+pub fn screens() -> u64 needs { Mac } { msg(cls(c"NSScreen"), c"screens") }
+/// The usable part of the main screen.
+pub fn work_area() -> Rect needs { Mac } {
+    let s = main_screen()
+    if s == 0 { rect(0.0, 0.0, 1440.0, 900.0) } else { rect_of(s, c"visibleFrame") }
+}
+pub fn screen_scale() -> f64 needs { Mac } {
+    let s = main_screen()
+    if s == 0 { 2.0 } else { num(s, c"backingScaleFactor") }
+}
+/// A window that lives until its owner lets go of it, even after `close`.
+pub fn window_new(class: std.ffi.CStr, r: Rect, style: u64) -> u64 needs { Mac } {
+    let w = Mac.r1m3(alloc(class), sel(c"initWithContentRect:styleMask:backing:defer:"), r, style, 2, 0)
+    call1(w, c"setReleasedWhenClosed:", 0)
+    Mac.autorelease(w)
+}
+/// See-through, shadowed, floating at `level`.
+pub fn float_window(w: u64, level: u64) needs { Mac } {
+    call1(w, c"setLevel:", level)
+    call1(w, c"setOpaque:", 0)
+    call1(w, c"setBackgroundColor:", clear())
+    call1(w, c"setHasShadow:", 1)
+}
+pub fn bring_forward(w: u64) needs { Mac } {
+    call1(app(), c"activateIgnoringOtherApps:", 1)
+    call1(w, c"makeKeyAndOrderFront:", 0)
+}

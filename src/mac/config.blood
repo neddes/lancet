@@ -1,0 +1,56 @@
+namespace lancet
+
+// The live settings: one `Settings` value in a shared box, because the CLI server reads it from its
+// own thread. Leases are only ever held for a copy, so a busy box is free again within microseconds.
+
+priv fn settings_from(reset: bool) -> Settings needs { Mac } {
+    let raw = Vec.filled<u8>(16384, 0)
+    let n = if reset {
+        Mac.core_default_settings(mut raw.items.slice_mut(0, 16384))
+    } else {
+        Mac.core_load_settings(mut raw.items.slice_mut(0, 16384))
+    }
+    std.json.decode_bytes<Settings>(raw.view_of()[0..n]) catch {
+        std.json.Bad { .. } => Settings {}
+    }
+}
+
+priv fn settings_box() -> u64 needs { Mac } {
+    let have = global(c"lcSettings")
+    if have != 0 { return have }
+    let made = std.hot.box_new_shared(settings_from(false))
+    set_global_word(c"lcSettings", made)
+    made
+}
+
+/// A copy of the current settings.
+pub fn cfg() -> Settings needs { Mac } {
+    let b = settings_box()
+    while true {
+        if std.hot.try_with_box<Settings, Settings>(b) { s => s.clone() } is .Some(s) { return s.clone() }
+    }
+}
+
+/// Changes the settings in memory only.
+pub fn edit_cfg(f: (mut Settings) -> () from { f }) needs { Mac } {
+    let b = settings_box()
+    while std.hot.try_with_box_mut<Settings, bool>(b) { s =>
+        f(mut s)
+        true
+    } is .None {}
+}
+
+/// Writes the settings to disk and applies the shortcuts.
+pub fn save_cfg() needs { Mac } {
+    let text = std.json.encode(cfg())
+    let _ = Mac.core_save_settings(std.bytes.of_str(text).view_of())
+    register_hotkeys()
+}
+
+pub fn reset_cfg() needs { Mac } {
+    let fresh = settings_from(true)
+    edit_cfg() { s => s = fresh.clone() }
+    save_cfg()
+}
+
+pub fn solid_color(s: Settings) -> Rgba { parse_hex(s.solid_bg_hex, Rgba { r: 0.18, g: 0.19, b: 0.22 }) }

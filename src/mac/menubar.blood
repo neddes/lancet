@@ -1,0 +1,513 @@
+namespace lancet
+
+// The menu-bar app: status item, menu, global shortcuts, launch at login, and the small pill that
+// says "Taken" or "Copied" under the icon.
+
+// ---- Pill ----
+
+priv const PILL_FACE: f64 = 11.5
+
+/// The pill itself, `h` high including nothing but its body, with its dot and text.
+pub fn status_color(text: str) -> u64 needs { Mac } {
+    if std.text.lower(text).contains("cop") { rgb(0.25, 0.84, 0.54, 1.0) } else { rgb(1.0, 0.34, 0.30, 1.0) }
+}
+pub fn status_style() -> u64 needs { Mac } { attrs(font(PILL_FACE, MEDIUM), white(0.95, 1.0)) }
+
+@c_fn("lc_pill_draw")
+pub fn lc_pill_draw(this: u64, cmd: u64, dirty: Rect) {
+    provide { Mac } {
+        let b = bounds(this)
+        let h = b.h - 5.0
+        pill(rect(0.5, 0.5, b.w - 1.0, h - 1.0), h * 0.5, rgb(0.115, 0.115, 0.132, 0.96), white(1.0, 0.16), 0.85)
+        let text = prop(this, c"lcText")
+        fill_oval(rect(11.0, std.f64.floor((h - 7.0) * 0.5), 7.0, 7.0), status_color(text_of(text)))
+        let style = status_style()
+        draw_text(text, 23.0, std.f64.floor((h - measure(text, style).y) * 0.5) + 0.5, style)
+    }
+}
+
+/// Shows `text` under the menu-bar icon for a moment. Safe from any thread.
+pub fn notify(text: str) needs { Mac } { on_main(Mac.pill_show_cb().raw(), ns(text)) }
+
+/// Where the pill hangs: centre and bottom edge of the menu-bar icon.
+priv fn pill_anchor(screen: Rect) -> Pt needs { Mac } {
+    let window = msg(msg(global(c"lcStatusItem"), c"button"), c"window")
+    let at = if window == 0 { Rect {} } else { rect_of(window, c"frame") }
+    if at.w > 0.0 { pt(at.mid_x(), at.y) } else { pt(screen.max_x() - 180.0, screen.max_y() - 26.0) }
+}
+
+priv fn slide(panel: u64, to: Rect, alpha: f64, seconds: f64, curve: std.ffi.CStr) needs { Mac } {
+    let ctx = msg(cls(c"NSAnimationContext"), c"currentContext")
+    call_num(ctx, c"setDuration:", seconds)
+    call1(ctx, c"setTimingFunction:", msg1(cls(c"CAMediaTimingFunction"), c"functionWithName:", constant(curve)))
+    let a = msg(panel, c"animator")
+    call_num(a, c"setAlphaValue:", alpha)
+    let _ = Mac.r1m1(a, sel(c"setFrame:display:"), to, 1)
+}
+
+@c_fn("lc_pill_show")
+pub fn lc_pill_show(b: u64) {
+    provide { Mac } {
+        call(global(c"lcPillTimer"), c"invalidate")
+        hide(global(c"lcPill"))
+
+        let text = captured(b)
+        let w = std.f64.ceil(measure(text, status_style()).x) + 36.0
+        let h = 30.0
+        let s = if main_screen() != 0 { main_screen() } else { first(screens()) }
+        let frame = if s == 0 { rect(0.0, 0.0, 1440.0, 900.0) } else { rect_of(s, c"frame") }
+        let anchor = pill_anchor(frame)
+        let left = std.f64.min(frame.max_x() - w - 8.0, anchor.x - w * 0.5)
+        let x = std.f64.floor(std.f64.max(frame.x + 8.0, left))
+        let start = rect(x, anchor.y - h + 4.0, w, h)
+
+        let p = window_new(c"NSPanel", start, 128)
+        float_window(p, 31)
+        call1(p, c"setIgnoresMouseEvents:", 1)
+        call1(p, c"setCollectionBehavior:", 9)
+        let v = view_new(c"LancetPill", rect(0.0, 0.0, w, h))
+        set_prop(v, c"lcText", text)
+        call1(p, c"setContentView:", v)
+        call_num(p, c"setAlphaValue:", 0.0)
+        call(p, c"orderFrontRegardless")
+        set_global(c"lcPill", p)
+
+        let motion = cls(c"NSAnimationContext")
+        call(motion, c"beginGrouping")
+        slide(p, start.offset(0.0, -8.0), 1.0, 0.16, c"kCAMediaTimingFunctionEaseOut")
+        call(motion, c"endGrouping")
+        set_global(c"lcPillTimer", Mac.d1m2(
+            cls(c"NSTimer"), sel(c"scheduledTimerWithTimeInterval:repeats:block:"), 1.45, 0, block(Mac.pill_fade_cb().raw(), p),
+        ))
+    }
+}
+
+@c_fn("lc_pill_fade")
+pub fn lc_pill_fade(b: u64, timer: u64) {
+    provide { Mac } {
+        let p = captured(b)
+        if global(c"lcPill") != p { return }
+        let motion = cls(c"NSAnimationContext")
+        call(motion, c"beginGrouping")
+        call1(msg(motion, c"currentContext"), c"setCompletionHandler:", block(Mac.pill_gone_cb().raw(), p))
+        slide(p, rect_of(p, c"frame").offset(0.0, 8.0), 0.0, 0.22, c"kCAMediaTimingFunctionEaseIn")
+        call(motion, c"endGrouping")
+    }
+}
+
+@c_fn("lc_pill_gone")
+pub fn lc_pill_gone(b: u64) {
+    provide { Mac } {
+        let p = captured(b)
+        hide(p)
+        if global(c"lcPill") == p { set_global(c"lcPill", 0) }
+    }
+}
+
+// ---- Launch at login ----
+
+pub fn launch_at_login(on: bool) needs { Mac } {
+    let dir = std.path.join(home(), "Library/LaunchAgents")
+    let file = std.path.join(dir, "com.neddes.lancet.plist")
+    if !on {
+        remove_file(file)
+        return
+    }
+    make_dirs(dir)
+    let exe = msg(msg(cls(c"NSBundle"), c"mainBundle"), c"executablePath")
+    if msg(exe, c"length") == 0 { return }
+    let d = dict()
+    put(d, lit(c"Label"), lit(c"com.neddes.lancet"))
+    put(d, lit(c"ProgramArguments"), array([exe]))
+    put(d, lit(c"RunAtLoad"), yes())
+    put(d, lit(c"KeepAlive"), msg1(cls(c"NSNumber"), c"numberWithBool:", 0))
+    call2(d, c"writeToFile:atomically:", ns(file), 1)
+}
+
+// ---- Shortcuts ----
+
+@derive(Copy, Eq)
+pub enum Action { Fullscreen, Area, RepeatArea, AnyWindow, ActiveWindow, Scrolling, ShowApp, Recognize }
+
+pub const ACTIONS: [Action; 8] = [
+    .Fullscreen, .Area, .RepeatArea, .AnyWindow, .ActiveWindow, .Scrolling, .ShowApp, .Recognize,
+]
+
+/// The number Carbon hands back when the shortcut is pressed.
+pub fn Action.id(a: Action) -> u64 {
+    match a {
+        .Fullscreen => 1
+        .Area => 2
+        .RepeatArea => 3
+        .AnyWindow => 4
+        .ActiveWindow => 5
+        .Scrolling => 6
+        .ShowApp => 7
+        .Recognize => 8
+    }
+}
+pub fn Action.key(a: Action, k: HotkeySettings) -> HotkeyBinding {
+    match a {
+        .Fullscreen => k.fullscreen
+        .Area => k.area
+        .RepeatArea => k.repeat_area
+        .AnyWindow => k.any_window
+        .ActiveWindow => k.active_window
+        .Scrolling => k.scrolling
+        .ShowApp => k.show_app
+        .Recognize => k.ocr_qr
+    }
+}
+pub fn Action.bind(a: Action, mut k: HotkeySettings, to: HotkeyBinding) {
+    match a {
+        .Fullscreen => k.fullscreen = to
+        .Area => k.area = to
+        .RepeatArea => k.repeat_area = to
+        .AnyWindow => k.any_window = to
+        .ActiveWindow => k.active_window = to
+        .Scrolling => k.scrolling = to
+        .ShowApp => k.show_app = to
+        .Recognize => k.ocr_qr = to
+    }
+}
+pub fn action_of(id: u64) -> Option<Action> {
+    for a in ACTIONS { if a.id() == id { return .Some(a) } }
+    .None
+}
+pub fn Action.run(a: Action) needs { Mac } {
+    match a {
+        .Fullscreen => capture_fullscreen()
+        .Area => capture_area()
+        .RepeatArea => capture_repeat_area()
+        .AnyWindow => capture_any_window()
+        .ActiveWindow => capture_active_window()
+        .Scrolling => capture_scrolling()
+        .ShowApp => show_last_editor()
+        .Recognize => capture_text()
+    }
+}
+
+/// Key caps by virtual key code, in the order the keyboard numbers them.
+priv const KEY_NAMES: str = "A S D F H G Z X C V # B Q W E R Y T 1 2 3 4 6 5 = 9 7 - 8 0 ] O U [ I P ↩ L J ' K ; \\ , / N M . ⇥ Space ` ⌫"
+
+pub fn key_name(code: i32) -> str {
+    let named = match code {
+        122 => "F1"
+        120 => "F2"
+        99 => "F3"
+        118 => "F4"
+        96 => "F5"
+        97 => "F6"
+        98 => "F7"
+        100 => "F8"
+        101 => "F9"
+        109 => "F10"
+        103 => "F11"
+        111 => "F12"
+        123 => "←"
+        124 => "→"
+        125 => "↓"
+        126 => "↑"
+        _ => ""
+    }
+    if !named.is_empty() { return named }
+    let names = KEY_NAMES.split(" ")
+    if code >= 0 && code.to_u64() < names.len() && code != 10 { return names[code.to_u64()].clone() }
+    "#$code"
+}
+
+/// `⌃⌥⇧⌘K`; empty when nothing is assigned.
+pub fn shortcut_text(k: HotkeyBinding) -> str {
+    if k.key_code < 0 { return "" }
+    let out = ""
+    if k.modifiers & 4096 != 0 { out.push("⌃") }
+    if k.modifiers & 2048 != 0 { out.push("⌥") }
+    if k.modifiers & 512 != 0 { out.push("⇧") }
+    if k.modifiers & 256 != 0 { out.push("⌘") }
+    out.push(key_name(k.key_code))
+    out
+}
+
+// Four-letter Carbon codes: 'keyb', '----', 'hkid', 'BSHK'.
+priv const KEYBOARD: u32 = 1801812322
+priv const DIRECT_OBJECT: u32 = 757935405
+priv const HOTKEY_ID: u32 = 1751869796
+priv const SIGNATURE: u64 = 1112754251
+
+@c_fn("lc_hotkey")
+pub fn lc_hotkey(next: u64, event: u64, user: u64) -> i32 {
+    provide { Mac } {
+        let id: [u32; 2] = [0, 0]
+        let err = Mac.event_param(event, DIRECT_OBJECT, HOTKEY_ID, 0, 8, 0, mut id)
+        if err != 0 { return err }
+        on_main(Mac.hotkey_run_cb().raw(), boxed_int(id[1].to_u64()))
+        0
+    }
+}
+@c_fn("lc_hotkey_run")
+pub fn lc_hotkey_run(b: u64) {
+    provide { Mac } {
+        if action_of(msg(captured(b), c"longValue")) is .Some(a) { a.run() }
+    }
+}
+
+pub fn register_hotkeys() needs { Mac } {
+    let target = Mac.event_target()
+    if global(c"lcKeyHandler") == 0 {
+        let spec: [u32; 2] = [KEYBOARD, 5]
+        let handle: u64 = 0
+        let _ = Mac.install_handler(target, Mac.hotkey_cb().raw(), 1, spec, 0, mut handle)
+        set_global_word(c"lcKeyHandler", handle)
+    }
+    let keys = cfg().hotkeys
+    let held = global_list(c"lcKeys")
+    for i in 0..count(held) { let _ = Mac.unregister_hotkey(msg(at(held, i), c"longValue")) }
+    call(held, c"removeAllObjects")
+    for a in ACTIONS {
+        let k = a.key(keys)
+        if k.key_code < 0 { continue }
+        let handle: u64 = 0
+        // EventHotKeyID { signature, id } travels in one register.
+        let id = SIGNATURE + a.id() * 4294967296
+        let err = Mac.register_hotkey(k.key_code.to_u32(), k.modifiers, id, target, 0, mut handle)
+        if err == 0 && handle != 0 { call1(held, c"addObject:", boxed_int(handle)) }
+    }
+}
+
+// ---- Icon ----
+
+@c_fn("lc_menu_icon")
+pub fn lc_menu_icon(b: u64, r: Rect) -> bool {
+    provide { Mac } {
+        let black = msg(cls(c"NSColor"), c"blackColor")
+        stroke_with(black)
+        fill_with(black)
+        let p = path()
+        width(p, 1.65)
+        round_caps(p)
+        round_joins(p)
+        move_to(p, 2.5, 12.2)
+        line_to(p, 2.5, 14.5)
+        curve_to(p, pt(4.5, 16.0), pt(2.5, 15.4), pt(3.4, 16.0))
+        line_to(p, 6.8, 16.0)
+        move_to(p, 11.2, 16.0)
+        line_to(p, 13.5, 16.0)
+        curve_to(p, pt(15.5, 14.5), pt(14.6, 16.0), pt(15.5, 15.4))
+        line_to(p, 15.5, 12.2)
+        move_to(p, 15.5, 5.8)
+        line_to(p, 15.5, 3.5)
+        curve_to(p, pt(13.5, 2.0), pt(15.5, 2.6), pt(14.6, 2.0))
+        line_to(p, 11.2, 2.0)
+        move_to(p, 6.8, 2.0)
+        line_to(p, 4.5, 2.0)
+        curve_to(p, pt(2.5, 3.5), pt(3.4, 2.0), pt(2.5, 2.6))
+        line_to(p, 2.5, 5.8)
+        stroke(p)
+        let lens = oval(rect(6.2, 6.2, 5.6, 5.6))
+        width(lens, 1.5)
+        stroke(lens)
+        fill(oval(rect(8.1, 8.1, 1.8, 1.8)))
+        true
+    }
+}
+
+// ---- Menus ----
+
+priv fn menu_new(title: std.ffi.CStr) -> u64 needs { Mac } {
+    Mac.autorelease(msg1(alloc(c"NSMenu"), c"initWithTitle:", lit(title)))
+}
+priv fn item_new(title: std.ffi.CStr, action: std.ffi.CStr, key: std.ffi.CStr) -> u64 needs { Mac } {
+    Mac.autorelease(msg3(alloc(c"NSMenuItem"), c"initWithTitle:action:keyEquivalent:", lit(title), sel(action), lit(key)))
+}
+priv fn menu_add(menu: u64, title: std.ffi.CStr, action: std.ffi.CStr, key: std.ffi.CStr) -> u64 needs { Mac } {
+    let i = item_new(title, action, key)
+    call1(menu, c"addItem:", i)
+    i
+}
+priv fn separate(menu: u64) needs { Mac } { call1(menu, c"addItem:", msg(cls(c"NSMenuItem"), c"separatorItem")) }
+
+/// The invisible main menu that makes ⌘, ⌘Q ⌘Z ⌘C and friends work in every window.
+priv fn install_main_menu() needs { Mac } {
+    let bar = new(c"NSMenu")
+    let own = new(c"NSMenuItem")
+    let m = menu_new(c"Lancet")
+    let _ = menu_add(m, c"Preferences…", c"openPreferences:", c",")
+    separate(m)
+    let _ = menu_add(m, c"Quit Lancet", c"terminate:", c"q")
+    call1(own, c"setSubmenu:", m)
+    call1(bar, c"addItem:", own)
+
+    let edit = new(c"NSMenuItem")
+    let e = menu_new(c"Edit")
+    let _ = menu_add(e, c"Undo", c"bsUndo:", c"z")
+    let redo = menu_add(e, c"Redo", c"bsRedo:", c"Z")
+    call1(redo, c"setKeyEquivalentModifierMask:", CMD + SHIFT)
+    separate(e)
+    let _ = menu_add(e, c"Cut", c"cut:", c"x")
+    let _ = menu_add(e, c"Copy", c"copy:", c"c")
+    let _ = menu_add(e, c"Paste", c"paste:", c"v")
+    let _ = menu_add(e, c"Select All", c"selectAll:", c"a")
+    call1(edit, c"setSubmenu:", e)
+    call1(bar, c"addItem:", edit)
+    call1(app(), c"setMainMenu:", bar)
+}
+
+// NSEvent modifier flags.
+pub const SHIFT: u64 = 131072
+pub const CONTROL: u64 = 262144
+pub const OPTION: u64 = 524288
+pub const CMD: u64 = 1048576
+
+/// One row of the menu, with its shortcut in grey on the right.
+priv fn menu_row(
+    menu: u64, target: u64, title: std.ffi.CStr, sym: std.ffi.CStr, action: std.ffi.CStr, key: HotkeyBinding,
+) -> u64 needs { Mac } {
+    let i = menu_add(menu, title, action, c"")
+    call1(i, c"setTarget:", target)
+    call1(i, c"setImage:", symbol(sym, 13.0, REGULAR))
+    let keys = shortcut_text(key)
+    if keys.is_empty() { return i }
+    let para = new(c"NSMutableParagraphStyle")
+    let tab = Mac.autorelease(Mac.m1d1m1(
+        alloc(c"NSTextTab"), sel(c"initWithTextAlignment:location:options:"), 2, 225.0, msg(cls(c"NSDictionary"), c"dictionary"),
+    ))
+    call1(para, c"setTabStops:", array([tab]))
+    let style = dict()
+    put(style, lit(c"NSFont"), Mac.d1(cls(c"NSFont"), sel(c"menuFontOfSize:"), 13.0))
+    put(style, lit(c"NSParagraphStyle"), para)
+    let start = msg(lit(title), c"length") + 1
+    let row = Mac.autorelease(msg2(
+        alloc(c"NSMutableAttributedString"), c"initWithString:attributes:", ns("${text_of(lit(title))}\t$keys"), style,
+    ))
+    let grey = attrs(font(12.0, REGULAR), msg(cls(c"NSColor"), c"tertiaryLabelColor"))
+    call3(row, c"addAttributes:range:", grey, start, msg(ns(keys), c"length"))
+    call1(i, c"setAttributedTitle:", row)
+    i
+}
+
+@c_fn("lc_menu_fill")
+pub fn lc_menu_fill(this: u64, cmd: u64, menu: u64) {
+    provide { Mac } {
+        call(menu, c"removeAllItems")
+        let k = cfg().hotkeys
+        let none = HotkeyBinding {}
+        let _ = menu_row(menu, this, c"Capture Fullscreen", c"macwindow.on.rectangle", c"actFullscreen:", k.fullscreen)
+        let _ = menu_row(menu, this, c"Capture Area", c"viewfinder", c"actArea:", k.area)
+        let again = menu_row(menu, this, c"Repeat Area", c"arrow.counterclockwise", c"actRepeatArea:", k.repeat_area)
+        call1(again, c"setEnabled:", if global(c"lcLastArea") != 0 { 1 } else { 0 })
+        let _ = menu_row(menu, this, c"Capture Any Window", c"uiwindow.split.2x1", c"actAnyWindow:", k.any_window)
+        let _ = menu_row(menu, this, c"Capture Active Window", c"macwindow", c"actActiveWindow:", k.active_window)
+        let _ = menu_row(menu, this, c"Scrolling Capture", c"scroll", c"actScrolling:", k.scrolling)
+        separate(menu)
+        let _ = menu_row(menu, this, c"Recognize Text / QR", c"text.viewfinder", c"actOcrQr:", k.ocr_qr)
+        separate(menu)
+        let palette = HotkeyBinding { key_code: 40, modifiers: 256 }
+        let _ = menu_row(menu, this, c"Quick Actions…", c"magnifyingglass", c"actQuickPalette:", palette)
+        let _ = menu_row(menu, this, c"Open from Clipboard", c"doc.on.clipboard", c"actFromClipboard:", none)
+        let _ = menu_row(menu, this, c"Show Editor", c"photo", c"actShowEditor:", k.show_app)
+        separate(menu)
+        plain_row(menu, this, c"Preferences…", c"gearshape", c"openPreferences:", c",")
+        plain_row(menu, this, c"Quit Lancet", c"power", c"actQuit:", c"q")
+    }
+}
+priv fn plain_row(menu: u64, target: u64, title: std.ffi.CStr, sym: std.ffi.CStr, action: std.ffi.CStr, key: std.ffi.CStr) needs { Mac } {
+    let i = menu_add(menu, title, action, key)
+    call1(i, c"setTarget:", target)
+    let n = lit(sym)
+    call1(i, c"setImage:", msg2(cls(c"NSImage"), c"imageWithSystemSymbolName:accessibilityDescription:", n, n))
+}
+
+@c_fn("lc_app_action")
+pub fn lc_app_action(this: u64, cmd: u64, sender: u64) {
+    provide { Mac } {
+        if cmd == sel(c"actFullscreen:") { capture_fullscreen() }
+        else if cmd == sel(c"actArea:") { capture_area() }
+        else if cmd == sel(c"actRepeatArea:") { capture_repeat_area() }
+        else if cmd == sel(c"actAnyWindow:") { capture_any_window() }
+        else if cmd == sel(c"actActiveWindow:") { capture_active_window() }
+        else if cmd == sel(c"actScrolling:") { capture_scrolling() }
+        else if cmd == sel(c"actOcrQr:") { capture_text() }
+        else if cmd == sel(c"actQuickPalette:") { open_palette_anywhere() }
+        else if cmd == sel(c"actFromClipboard:") { open_clipboard() }
+        else if cmd == sel(c"actShowEditor:") { show_last_editor() }
+        else if cmd == sel(c"openPreferences:") { show_prefs(0) }
+        else if cmd == sel(c"actQuit:") { call1(app(), c"terminate:", 0) }
+    }
+}
+
+// ---- App life ----
+
+@c_fn("lc_app_start")
+pub fn lc_app_start(this: u64, cmd: u64, note: u64) {
+    provide { Mac } {
+        call1(app(), c"setActivationPolicy:", 1)
+        install_main_menu()
+
+        let item = Mac.d1(msg(cls(c"NSStatusBar"), c"systemStatusBar"), sel(c"statusItemWithLength:"), -2.0)
+        set_global(c"lcStatusItem", item)
+        let button = msg(item, c"button")
+        let img = image_drawn(pt(18.0, 18.0), Mac.menu_icon_cb().raw(), 0)
+        call1(img, c"setTemplate:", 1)
+        call1(button, c"setImage:", img)
+        call1(button, c"setToolTip:", lit(c"Lancet — Fast Screenshot & Annotation"))
+        let menu = menu_new(c"Lancet")
+        call1(menu, c"setDelegate:", this)
+        call1(item, c"setMenu:", menu)
+
+        register_hotkeys()
+        // Answers the command line from here, with everything already warm.
+        Mac.dispatch_async(Mac.dispatch_queue(33, 0), block(Mac.serve_cb().raw(), 0))
+    }
+}
+@c_fn("lc_serve")
+pub fn lc_serve(b: u64) {
+    provide { Mac } { let _ = Mac.core_ipc_serve() }
+}
+@c_fn("lc_app_stop")
+pub fn lc_app_stop(this: u64, cmd: u64, note: u64) {
+    provide { Mac } { Mac.core_ipc_cleanup() }
+}
+
+/// Registers every class Lancet adds to AppKit. Safe to call twice.
+pub fn install_classes() needs { Mac } {
+    let p = class_begin(c"LancetPill", c"NSView")
+    if p == 0 { return }
+    method(p, c"drawRect:", DRAW, Mac.pill_draw_cb().raw())
+    Mac.register_class(p)
+
+    let d = class_begin(c"LancetApp", c"NSObject")
+    method(d, c"applicationDidFinishLaunching:", VOID_OBJ, Mac.app_start_cb().raw())
+    method(d, c"applicationWillTerminate:", VOID_OBJ, Mac.app_stop_cb().raw())
+    method(d, c"menuNeedsUpdate:", VOID_OBJ, Mac.menu_fill_cb().raw())
+    let act = Mac.app_action_cb().raw()
+    method(d, c"actFullscreen:", VOID_OBJ, act)
+    method(d, c"actArea:", VOID_OBJ, act)
+    method(d, c"actRepeatArea:", VOID_OBJ, act)
+    method(d, c"actAnyWindow:", VOID_OBJ, act)
+    method(d, c"actActiveWindow:", VOID_OBJ, act)
+    method(d, c"actScrolling:", VOID_OBJ, act)
+    method(d, c"actOcrQr:", VOID_OBJ, act)
+    method(d, c"actQuickPalette:", VOID_OBJ, act)
+    method(d, c"actFromClipboard:", VOID_OBJ, act)
+    method(d, c"actShowEditor:", VOID_OBJ, act)
+    method(d, c"openPreferences:", VOID_OBJ, act)
+    method(d, c"actQuit:", VOID_OBJ, act)
+    Mac.register_class(d)
+
+    install_editor_classes()
+    install_palette_classes()
+    install_prefs_classes()
+    install_capture_classes()
+}
+
+pub fn run_app() -> i32 needs { Mac } {
+    let pool = Mac.pool_push()
+    let a = app()
+    install_classes()
+    let d = new(c"LancetApp")
+    set_global(c"lcApp", d)
+    call1(a, c"setDelegate:", d)
+    call(a, c"run")
+    Mac.pool_pop(pool)
+    0
+}

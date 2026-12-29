@@ -1,0 +1,321 @@
+namespace lancet
+
+// The full-screen picker: a frozen picture of the screen on which you drag an area or click a window.
+// Space switches between the two, Esc leaves.
+
+pub fn set_point(o: u64, key: std.ffi.CStr, p: Pt) needs { Mac } {
+    set_prop(o, key, Mac.p1(cls(c"NSValue"), sel(c"valueWithPoint:"), p))
+}
+pub fn point_prop(o: u64, key: std.ffi.CStr) -> Pt needs { Mac } { size_of(prop(o, key), c"pointValue") }
+
+/// Freezes the screen under the mouse and lets the user pick.
+pub fn pick(windows: bool, goal: Goal, target: u64) needs { Mac } {
+    let screen = screen_under_mouse()
+    let job = new(c"NSObject")
+    set_goal(job, goal, target)
+    if screen == 0 {
+        call_off(job)
+        return
+    }
+    set_word(job, c"lcWindows", if windows { 1 } else { 0 })
+    set_prop(job, c"lcScreen", screen)
+    shareable(true, block(Mac.pick_content_cb().raw(), job))
+}
+@c_fn("lc_pick_content")
+pub fn lc_pick_content(b: u64, content: u64, error: u64) {
+    provide { Mac } {
+        let job = captured(b)
+        if error != 0 || content == 0 {
+            if error != 0 { on_main(Mac.capture_failed_cb().raw(), error) }
+            call_off(job)
+            return
+        }
+        let list = new(c"NSMutableArray")
+        let all = msg(content, c"windows")
+        let me = Mac.getpid()
+        for i in 0..count(all) {
+            let w = at(all, i)
+            if owner_pid(w) != me && is_normal_window(w, 40.0) { call1(list, c"addObject:", w) }
+        }
+        set_prop(job, c"lcList", list)
+        shoot_screen(prop(job, c"lcScreen"), .PickArea, job)
+    }
+}
+
+pub fn close_overlays() needs { Mac } {
+    let all = global_list(c"lcOverlays")
+    for i in 0..count(all) { hide(at(all, i)) }
+    call(all, c"removeAllObjects")
+    call(cls(c"NSCursor"), c"unhide")
+}
+
+pub fn open_overlay(job: u64, cg: u64) needs { Mac } {
+    close_overlays()
+    let screen = prop(job, c"lcScreen")
+    let f = rect_of(screen, c"frame")
+    let p = window_new(c"LancetKeyPanel", f, 0)
+    call1(p, c"setLevel:", 1000)
+    call1(p, c"setOpaque:", 1)
+    call1(p, c"setHasShadow:", 0)
+    call1(p, c"setCollectionBehavior:", 257)
+    let v = view_new(c"LancetOverlay", rect(0.0, 0.0, f.w, f.h))
+    set_prop(v, c"lcJob", job)
+    set_prop(v, c"lcShot", cg)
+    set_prop(v, c"lcImage", image_from_cg(cg, real(job, c"lcScale")))
+    let mouse = size_of(cls(c"NSEvent"), c"mouseLocation")
+    set_point(v, c"lcMouse", pt(mouse.x - f.x, mouse.y - f.y))
+    set_word(v, c"lcWindows", prop(job, c"lcWindows"))
+    if prop(v, c"lcWindows") != 0 { hover(v) }
+    call1(p, c"setContentView:", v)
+    call1(global_list(c"lcOverlays"), c"addObject:", p)
+    bring_forward(p)
+    call1(p, c"makeFirstResponder:", v)
+    call(msg(cls(c"NSCursor"), c"crosshairCursor"), c"set")
+}
+
+// ---- The view ----
+
+/// A window's place on this screen. ScreenCaptureKit counts from the top left of the first screen.
+priv fn window_place(v: u64, window: u64) -> Rect needs { Mac } {
+    let main = first(screens())
+    let high = if main == 0 { 900.0 } else { rect_of(main, c"frame").h }
+    let w = rect_of(window, c"frame")
+    let s = rect_of(prop(prop(v, c"lcJob"), c"lcScreen"), c"frame")
+    rect(w.x - s.x, high - (w.y + w.h) - s.y, w.w, w.h)
+}
+priv fn hover(v: u64) needs { Mac } {
+    let all = prop(prop(v, c"lcJob"), c"lcList")
+    let mouse = point_prop(v, c"lcMouse")
+    let found = 0
+    for i in 0..count(all) {
+        if window_place(v, at(all, i)).has(mouse) {
+            found = at(all, i)
+            break
+        }
+    }
+    set_prop(v, c"lcHover", found)
+}
+priv fn selection(v: u64) -> Rect needs { Mac } {
+    let a = point_prop(v, c"lcStart")
+    let b = point_prop(v, c"lcMouse")
+    rect(
+        std.f64.round(std.f64.min(a.x, b.x)),
+        std.f64.round(std.f64.min(a.y, b.y)),
+        std.f64.round(std.f64.abs(b.x - a.x)),
+        std.f64.round(std.f64.abs(b.y - a.y)),
+    )
+}
+priv fn leave(v: u64) needs { Mac } {
+    let job = Mac.autorelease(Mac.retain(prop(v, c"lcJob")))
+    close_overlays()
+    call_off(job)
+}
+
+@c_fn("lc_overlay_mouse")
+pub fn lc_overlay_mouse(this: u64, cmd: u64, event: u64) {
+    provide { Mac } {
+        // Closing the overlay drops the last reference to this view while it is still at work.
+        let _ = Mac.autorelease(Mac.retain(this))
+        if cmd == sel(c"rightMouseDown:") {
+            leave(this)
+            return
+        }
+        let windows = prop(this, c"lcWindows") != 0
+        let dragging = prop(this, c"lcDragging") != 0
+        if cmd == sel(c"mouseMoved:") {
+            set_point(this, c"lcMouse", event_point(this, event))
+            if windows { hover(this) }
+        } else if cmd == sel(c"mouseDown:") {
+            set_point(this, c"lcMouse", event_point(this, event))
+            if windows {
+                hover(this)
+                if prop(this, c"lcHover") != 0 { pick_window(this) }
+                return
+            }
+            set_word(this, c"lcDragging", 1)
+            set_point(this, c"lcStart", event_point(this, event))
+        } else {
+            if !dragging { return }
+            set_point(this, c"lcMouse", event_point(this, event))
+            if cmd == sel(c"mouseUp:") {
+                set_word(this, c"lcDragging", 0)
+                let r = selection(this)
+                if r.w >= 4.0 && r.h >= 4.0 {
+                    pick_area(this, r)
+                    return
+                }
+            }
+        }
+        redraw(this)
+    }
+}
+
+priv fn pick_window(v: u64) needs { Mac } {
+    let job = Mac.autorelease(Mac.retain(prop(v, c"lcJob")))
+    let window = Mac.autorelease(Mac.retain(prop(v, c"lcHover")))
+    let goal = goal_of(job)
+    close_overlays()
+    if goal == .Scroll {
+        capture_scrolling()
+    } else {
+        shoot_window(window, prop(job, c"lcScreen"), goal, prop(job, c"lcTarget"))
+    }
+}
+
+priv fn pick_area(v: u64, r: Rect) needs { Mac } {
+    let job = Mac.autorelease(Mac.retain(prop(v, c"lcJob")))
+    let screen = prop(job, c"lcScreen")
+    let scale = real(job, c"lcScale")
+    let f = rect_of(screen, c"frame")
+    let area = r.offset(f.x, f.y)
+    let crop = crop_screen(prop(v, c"lcShot"), screen, area, scale)
+    let img = image_from_cg(crop, scale)
+    if crop != 0 { Mac.image_release(crop) }
+
+    let again = new(c"NSObject")
+    set_rect(again, c"lcRect", area)
+    set_word(again, c"lcDisplay", display_id(screen).to_u64())
+    set_global(c"lcLastArea", again)
+
+    let goal = goal_of(job)
+    close_overlays()
+    if img == 0 {
+        call_off(job)
+    } else if goal == .Scroll {
+        start_scrolling(area, scale)
+    } else {
+        goal.deliver(prop(job, c"lcTarget"), img, scale, true)
+    }
+}
+
+@c_fn("lc_overlay_key")
+pub fn lc_overlay_key(this: u64, cmd: u64, event: u64) {
+    provide { Mac } {
+        let _ = Mac.autorelease(Mac.retain(this))
+        let code = key_code(event)
+        if code == KEY_ESC {
+            leave(this)
+        } else if code == KEY_SPACE && prop(this, c"lcDragging") == 0 && count(prop(prop(this, c"lcJob"), c"lcList")) > 0 {
+            set_word(this, c"lcWindows", 1 - prop(this, c"lcWindows"))
+            if prop(this, c"lcWindows") != 0 { hover(this) }
+            redraw(this)
+        }
+    }
+}
+pub const KEY_ESC: u64 = 53
+pub const KEY_SPACE: u64 = 49
+pub const KEY_TAB: u64 = 48
+pub const KEY_RETURN: u64 = 36
+pub const KEY_ENTER: u64 = 76
+pub const KEY_DELETE: u64 = 51
+pub const KEY_FORWARD_DELETE: u64 = 117
+/// `keyCode` is 16 bits wide; the rest of the register is noise.
+pub fn key_code(event: u64) -> u64 needs { Mac } { msg(event, c"keyCode") % 65536 }
+
+/// Follows the mouse over the whole view. `always` also when the window isn't in front.
+pub fn track_mouse(v: u64, always: bool) needs { Mac } {
+    let old = msg(msg(v, c"trackingAreas"), c"copy")
+    let _ = Mac.autorelease(old)
+    for i in 0..count(old) { call1(v, c"removeTrackingArea:", at(old, i)) }
+    // Moved (2), in the visible rect (512), active always (128) or in the key window (32).
+    let how = if always { 642 } else { 546 }
+    let a = Mac.autorelease(Mac.r1m3(alloc(c"NSTrackingArea"), sel(c"initWithRect:options:owner:userInfo:"), bounds(v), how, v, 0))
+    call1(v, c"addTrackingArea:", a)
+}
+@c_fn("lc_overlay_track")
+pub fn lc_overlay_track(this: u64, cmd: u64) {
+    provide { Mac } {
+        call_super(c"LancetOverlay", this, cmd)
+        track_mouse(this, true)
+    }
+}
+
+priv fn hint(v: u64, text: str, x: f64, y: f64) needs { Mac } {
+    let style = attrs(digits(12.0, MEDIUM), plain_white())
+    let t = ns(text)
+    let s = measure(t, style)
+    let b = bounds(v)
+    let w = s.x + 18.0
+    let h = s.y + 10.0
+    let left = std.f64.max(8.0, if x + w > b.w - 8.0 { b.w - w - 8.0 } else { x })
+    let low = std.f64.max(8.0, if y + h > b.h - 8.0 { b.h - h - 8.0 } else { y })
+    pill(rect(left, low, w, h), 7.0, white(0.08, 0.84), white(1.0, 0.18), 0.75)
+    draw_text(t, left + 9.0, low + 5.0, style)
+}
+
+@c_fn("lc_overlay_draw")
+pub fn lc_overlay_draw(this: u64, cmd: u64, dirty: Rect) {
+    provide { Mac } {
+        let b = bounds(this)
+        let img = prop(this, c"lcImage")
+        let mouse = point_prop(this, c"lcMouse")
+        if img != 0 { draw_image(img, b, Rect {}, COPY) }
+        fill_with(white(0.0, 0.32))
+        Mac.rect_fill_op(b, OVER)
+
+        if prop(this, c"lcWindows") != 0 {
+            let w = prop(this, c"lcHover")
+            if w == 0 {
+                hint(this, "Hover a window & click to capture  •  Space: Area  •  Esc: Cancel", mouse.x + 16.0, mouse.y - 34.0)
+                return
+            }
+            let r = window_place(this, w)
+            if img != 0 { draw_image(img, r, r, COPY) }
+            pill(r, 10.0, rgb(0.06, 0.48, 0.99, 0.16), rgb(0.16, 0.58, 1.0, 0.95), 2.5)
+            let named = text_of(msg(msg(w, c"owningApplication"), c"applicationName"))
+            let who = if named.is_empty() { "Window" } else { named }
+            hint(this, "$who  •  ${round_i64(r.w)}×${round_i64(r.h)}  •  Click to capture", r.mid_x() - 110.0, r.mid_y() - 14.0)
+            return
+        }
+
+        if prop(this, c"lcDragging") != 0 {
+            let r = selection(this)
+            if r.w > 1.0 && r.h > 1.0 && img != 0 {
+                draw_image(img, r, r, COPY)
+                stroke_with(white(1.0, 0.92))
+                let box = rect_path(r.inset(0.5, 0.5))
+                width(box, 1.25)
+                stroke(box)
+                hint(this, "${round_i64(r.w)} × ${round_i64(r.h)}", r.x, r.max_y() + 8.0)
+            }
+        } else if cfg().show_crosshair {
+            let x = std.f64.round(mouse.x) + 0.5
+            let y = std.f64.round(mouse.y) + 0.5
+            let p = path()
+            move_to(p, 0.0, y)
+            line_to(p, b.w, y)
+            move_to(p, x, 0.0)
+            line_to(p, x, b.h)
+            stroke_with(white(1.0, 0.55))
+            width(p, 1.0)
+            stroke(p)
+            let more = if count(prop(prop(this, c"lcJob"), c"lcList")) > 0 { "  •  Space: Window" } else { "" }
+            let where = "${round_i64(mouse.x)}, ${round_i64(b.h - mouse.y)}"
+            hint(this, "$where  •  Drag to capture$more", mouse.x + 16.0, mouse.y - 34.0)
+        }
+    }
+}
+
+pub fn install_capture_classes() needs { Mac } {
+    let p = class_begin(c"LancetKeyPanel", c"NSPanel")
+    method(p, c"canBecomeKeyWindow", BOOL, Mac.yes_cb().raw())
+    method(p, c"canBecomeMainWindow", BOOL, Mac.yes_cb().raw())
+    Mac.register_class(p)
+
+    let v = class_begin(c"LancetOverlay", c"NSView")
+    method(v, c"drawRect:", DRAW, Mac.overlay_draw_cb().raw())
+    method(v, c"acceptsFirstResponder", BOOL, Mac.yes_cb().raw())
+    method(v, c"updateTrackingAreas", VOID, Mac.overlay_track_cb().raw())
+    method(v, c"keyDown:", VOID_OBJ, Mac.overlay_key_cb().raw())
+    let m = Mac.overlay_mouse_cb().raw()
+    method(v, c"mouseMoved:", VOID_OBJ, m)
+    method(v, c"mouseDown:", VOID_OBJ, m)
+    method(v, c"mouseDragged:", VOID_OBJ, m)
+    method(v, c"mouseUp:", VOID_OBJ, m)
+    method(v, c"rightMouseDown:", VOID_OBJ, m)
+    Mac.register_class(v)
+
+    let s = class_begin(c"LancetScroll", c"NSObject")
+    method(s, c"stopClicked:", VOID_OBJ, Mac.scroll_stop_cb().raw())
+    Mac.register_class(s)
+}

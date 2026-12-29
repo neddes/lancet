@@ -1,0 +1,570 @@
+namespace lancet
+
+// The picture being edited: a base image, the marks on it and the frame around it. The editor window
+// and `lancet annotate` draw through the same code. Coordinates are points, y up, like AppKit.
+
+pub struct Mark {
+    pub kind: ToolKind = .Select
+    pub from: Pt = Pt {}
+    pub to: Pt = Pt {}
+    /// Pen and highlighter strokes.
+    pub trail: Vec<Pt> = []
+    pub color: Rgba = ACCENT
+    pub stroke: f64 = 4.0
+    pub text: str = ""
+    /// Filled shape, or text on a badge.
+    pub filled: bool = true
+    /// Arrow: 0 straight, 1 curved, 2 double. Blur: 0 blur, 1 pixelate, 2 erase.
+    pub style: u64 = 0
+    pub number: i64 = 0
+    pub across: Rect = Rect {}
+    pub down: Rect = Rect {}
+    /// A pasted image, kept alive by whoever owns the scene.
+    pub image: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Frame { None, Wallpaper, Gradient, Solid }
+
+pub struct Scene {
+    /// `NSImage`, and the same picture as an RGBA bitmap rep.
+    pub image: u64 = 0
+    pub rgba: u64 = 0
+    pub scale: f64 = 1.0
+    pub marks: Vec<Mark> = []
+    pub draft: Option<Mark> = .None
+    /// The text mark that is being typed over right now.
+    pub hidden: Option<u64> = .None
+    pub frame: Frame = .None
+    pub frame_color: Rgba = ACCENT
+}
+
+pub const FRAME_PAD: f64 = 44.0
+priv const FRAME_RADIUS: f64 = 12.0
+
+pub fn tool_name(t: ToolKind) -> str {
+    match t {
+        .Select => "Select"
+        .Arrow => "Arrow"
+        .Text => "Text"
+        .Measure => "Ruler"
+        .Rect => "Rectangle"
+        .Backdrop => "Backdrop"
+        .Pen => "Pen"
+        .Magnifier => "Magnifier"
+        .Blur => "Blur/Erase"
+        .Highlighter => "Highlighter"
+        .Spotlight => "Spotlight"
+        .Counter => "Counter"
+        .Oval => "Oval"
+        .Line => "Line"
+        .Crop => "Crop"
+    }
+}
+
+priv fn mark_font(stroke: f64) -> u64 needs { Mac } { font(std.f64.max(14.0, 12.0 + stroke * 2.0), SEMIBOLD) }
+
+/// The area a mark covers.
+pub fn mark_box(m: Mark) -> Rect needs { Mac } {
+    if (m.kind == .Pen || m.kind == .Highlighter) && !m.trail.is_empty() {
+        let lo = m.trail[0]
+        let hi = m.trail[0]
+        for p in m.trail {
+            lo = pt(std.f64.min(lo.x, p.x), std.f64.min(lo.y, p.y))
+            hi = pt(std.f64.max(hi.x, p.x), std.f64.max(hi.y, p.y))
+        }
+        return rect(lo.x, lo.y, hi.x - lo.x, hi.y - lo.y).inset(-m.stroke - 4.0, -m.stroke - 4.0)
+    }
+    if m.kind == .Counter {
+        let r = std.f64.max(14.0, 10.0 + m.stroke * 1.8)
+        return rect(m.from.x - r, m.from.y - r, r * 2.0, r * 2.0)
+    }
+    if m.kind == .Text {
+        let t = if m.text.is_empty() { "Text" } else { m.text.clone() }
+        let d = dict()
+        put(d, lit(c"NSFont"), mark_font(m.stroke))
+        let s = measure(ns(t), d)
+        let x = if m.filled { 14.0 } else { 4.0 }
+        let y = if m.filled { 7.0 } else { 3.0 }
+        return rect(m.from.x - x, m.from.y - y, s.x + x * 2.0, s.y + y * 2.0)
+    }
+    if m.kind == .Measure { return m.across.union(m.down) }
+    rect(
+        std.f64.min(m.from.x, m.to.x),
+        std.f64.min(m.from.y, m.to.y),
+        std.f64.max(std.f64.abs(m.to.x - m.from.x), 8.0),
+        std.f64.max(std.f64.abs(m.to.y - m.from.y), 8.0),
+    )
+}
+
+pub fn move_mark(mut m: Mark, dx: f64, dy: f64) {
+    m.from = pt(m.from.x + dx, m.from.y + dy)
+    m.to = pt(m.to.x + dx, m.to.y + dy)
+    m.across = m.across.offset(dx, dy)
+    m.down = m.down.offset(dx, dy)
+    for i in 0..m.trail.len() { m.trail[i] = pt(m.trail[i].x + dx, m.trail[i].y + dy) }
+}
+
+// ---- Drawing marks ----
+
+priv fn arrow_head(tip: Pt, angle: f64, len: f64, wide: f64) needs { Mac } {
+    let ux = std.f64.cos(angle)
+    let uy = std.f64.sin(angle)
+    let back = pt(tip.x - ux * len, tip.y - uy * len)
+    let sx = -uy * wide * 0.56
+    let sy = ux * wide * 0.56
+    let p = path()
+    move_to(p, tip.x, tip.y)
+    line_to(p, back.x + sx, back.y + sy)
+    line_to(p, tip.x - ux * len * 0.76, tip.y - uy * len * 0.76)
+    line_to(p, back.x - sx, back.y - sy)
+    call(p, c"closePath")
+    fill(p)
+}
+
+priv fn draw_arrow(m: Mark) needs { Mac } {
+    let dx = m.to.x - m.from.x
+    let dy = m.to.y - m.from.y
+    let dist = std.f64.hypot(dx, dy)
+    if dist < 4.0 { return }
+    let len = std.f64.max(14.0, m.stroke * 4.0)
+    let wide = std.f64.max(10.0, m.stroke * 2.8)
+    save_state()
+    shadow(0.28, 5.0, -2.0)
+    let color = ink(m.color)
+    stroke_with(color)
+    fill_with(color)
+    let shaft = path()
+    width(shaft, m.stroke)
+    round_caps(shaft)
+    if m.style == 1 {
+        let bend = std.f64.min(48.0, dist * 0.24)
+        let ctrl = pt(
+            (m.from.x + m.to.x) * 0.5 - dy / dist * bend,
+            (m.from.y + m.to.y) * 0.5 + dx / dist * bend,
+        )
+        let a = std.f64.atan2(m.to.y - ctrl.y, m.to.x - ctrl.x)
+        move_to(shaft, m.from.x, m.from.y)
+        curve_to(shaft, short_of(m.to, a, len), ctrl, ctrl)
+        stroke(shaft)
+        arrow_head(m.to, a, len, wide)
+    } else {
+        let a = std.f64.atan2(dy, dx)
+        let back = a + std.math.PI
+        let start = if m.style == 2 { short_of(m.from, back, len) } else { m.from }
+        let end = short_of(m.to, a, len)
+        move_to(shaft, start.x, start.y)
+        line_to(shaft, end.x, end.y)
+        stroke(shaft)
+        arrow_head(m.to, a, len, wide)
+        if m.style == 2 { arrow_head(m.from, back, len, wide) }
+    }
+    restore_state()
+}
+/// Where the shaft stops so the head covers its end.
+priv fn short_of(tip: Pt, angle: f64, len: f64) -> Pt {
+    pt(tip.x - std.f64.cos(angle) * len * 0.65, tip.y - std.f64.sin(angle) * len * 0.65)
+}
+
+priv fn draw_shape(p: u64, m: Mark) needs { Mac } {
+    if m.filled {
+        fill_with(ink(m.color.fade(0.18)))
+        fill(p)
+    }
+    stroke_with(ink(m.color))
+    width(p, m.stroke)
+    stroke(p)
+}
+
+priv fn draw_pen(m: Mark) needs { Mac } {
+    let n = m.trail.len()
+    if n < 2 { return }
+    stroke_with(ink(m.color))
+    let p = path()
+    width(p, m.stroke)
+    round_caps(p)
+    round_joins(p)
+    move_to(p, m.trail[0].x, m.trail[0].y)
+    for i in 1..n {
+        let a = m.trail[i - 1]
+        let b = m.trail[i]
+        curve_to(p, pt((a.x + b.x) * 0.5, (a.y + b.y) * 0.5), a, a)
+    }
+    line_to(p, m.trail[n - 1].x, m.trail[n - 1].y)
+    stroke(p)
+}
+
+priv fn draw_highlight(m: Mark) needs { Mac } {
+    save_state()
+    let soft = ink(m.color.fade(0.38))
+    if m.trail.len() >= 2 {
+        stroke_with(soft)
+        let p = path()
+        width(p, std.f64.max(14.0, m.stroke * 3.8))
+        round_caps(p)
+        round_joins(p)
+        move_to(p, m.trail[0].x, m.trail[0].y)
+        for i in 1..m.trail.len() { line_to(p, m.trail[i].x, m.trail[i].y) }
+        stroke(p)
+    } else {
+        let r = mark_box(m)
+        fill_round(r, 4.0, soft)
+        stroke_with(ink(m.color.fade(0.55)))
+        let edge = round_rect(r.inset(0.5, 0.5), 4.0)
+        width(edge, 1.0)
+        stroke(edge)
+    }
+    restore_state()
+}
+
+priv fn draw_label(m: Mark) needs { Mac } {
+    if m.text.is_empty() { return }
+    let t = ns(m.text)
+    let face = mark_font(m.stroke)
+    if m.filled {
+        let s = measure(t, attrs(face, 0))
+        let back = rect(m.from.x - 13.0, m.from.y - 6.0, s.x + 26.0, s.y + 12.0)
+        save_state()
+        shadow(0.26, 8.0, -2.5)
+        fill_round(back, back.h * 0.5, ink(m.color))
+        restore_state()
+    }
+    draw_text(t, m.from.x, m.from.y, attrs(face, if m.filled { plain_white() } else { ink(m.color) }))
+}
+
+priv fn draw_counter(m: Mark) needs { Mac } {
+    let circle = mark_box(m)
+    let r = circle.w * 0.5
+    save_state()
+    shadow(0.30, 6.0, -2.0)
+    let p = oval(circle)
+    fill_with(ink(m.color))
+    fill(p)
+    restore_state()
+    stroke_with(plain_white())
+    width(p, 2.0)
+    stroke(p)
+    let t = ns("${m.number}")
+    let style = attrs(font(r * 1.05, BOLD), plain_white())
+    let s = measure(t, style)
+    draw_text(t, m.from.x - s.x * 0.5, m.from.y - s.y * 0.5 - 0.5, style)
+}
+
+priv fn draw_blur(s: Scene, m: Mark, size: Pt) needs { Mac } {
+    let r = mark_box(m).overlap(rect(0.0, 0.0, size.x, size.y))
+    if r.w < 2.0 || r.h < 2.0 { return }
+    if m.style == 2 {
+        let c = color_at(s, pt(r.x + 1.0, r.y + 1.0)) ?? Rgba { r: 1.0, g: 1.0, b: 1.0 }
+        fill_round(r, 4.0, ink(c))
+        return
+    }
+    if s.rgba == 0 { return }
+    let src = pixels_of(s.rgba)
+    let k = s.scale
+    let left = std.f64.max(0.0, std.f64.floor(r.x * k)).to_u64()
+    let top = std.f64.max(0.0, std.f64.floor((size.y - (r.y + r.h)) * k)).to_u64()
+    if left >= src.w || top >= src.h { return }
+    let w = std.num.min(src.w - left, std.f64.ceil(r.w * k).to_u64())
+    let h = std.num.min(src.h - top, std.f64.ceil(r.h * k).to_u64())
+    if w == 0 || h == 0 { return }
+    let patch = bitmap(w, h, pt(w.to_f64(), h.to_f64()))
+    let dst = pixels_of(patch)
+    for y in 0..h {
+        let _ = Mac.copy(dst.at + y * dst.row, src.at + (top + y) * src.row + left * 4, w * 4)
+    }
+    let base = if m.style == 1 { 10.0 } else { 5.0 }
+    let cell = std.f64.max(6.0, std.f64.round_ties_even(base + m.stroke * 1.5)).to_u32()
+    Mac.core_pixelate(dst.at, dst.len(), w.to_u32(), h.to_u32(), 0, 0, w.to_u32(), h.to_u32(), cell)
+    let rep = if m.style == 0 { softened(patch, std.f64.max(4.0, m.stroke * 1.8)) } else { patch }
+    draw_image(image_of(rep, pt(r.w, r.h)), r, Rect {}, OVER)
+}
+/// Gaussian blur through Core Image; the patch itself when that is unavailable.
+priv fn softened(patch: u64, radius: f64) -> u64 needs { Mac } {
+    let flat = Mac.autorelease(msg1(alloc(c"CIImage"), c"initWithBitmapImageRep:", patch))
+    let f = msg1(cls(c"CIFilter"), c"filterWithName:", lit(c"CIGaussianBlur"))
+    call2(f, c"setValue:forKey:", flat, lit(c"inputImage"))
+    call2(f, c"setValue:forKey:", boxed(radius), lit(c"inputRadius"))
+    let out = Mac.r1(msg(f, c"outputImage"), sel(c"imageByCroppingToRect:"), rect_of(flat, c"extent"))
+    if out == 0 { patch } else { msg1(cls(c"NSCIImageRep"), c"imageRepWithCIImage:", out) }
+}
+
+priv fn draw_magnifier(s: Scene, m: Mark) needs { Mac } {
+    let r = mark_box(m)
+    let d = std.f64.min(r.w, r.h)
+    if d < 20.0 { return }
+    let c = pt(r.mid_x(), r.mid_y())
+    let circle = rect(c.x - d * 0.5, c.y - d * 0.5, d, d)
+    let zoom = std.f64.max(1.8, 1.5 + m.stroke * 0.18)
+    let from = rect(c.x - d * 0.5 / zoom, c.y - d * 0.5 / zoom, d / zoom, d / zoom)
+    save_state()
+    shadow(0.38, 14.0, -4.0)
+    let ring = oval(circle)
+    fill_with(plain_white())
+    fill(ring)
+    restore_state()
+    save_state()
+    clip_to(oval(circle.inset(3.0, 3.0)))
+    draw_image(s.image, circle, from, COPY)
+    restore_state()
+    stroke_with(plain_white())
+    width(ring, 3.5)
+    stroke(ring)
+}
+
+priv fn ruler_tag(text: str, at: Pt, centred: bool) needs { Mac } {
+    let t = ns(text)
+    let style = attrs(digits(11.0, SEMIBOLD), plain_white())
+    let s = measure(t, style)
+    let x = if centred { at.x - s.x * 0.5 - 7.0 } else { at.x }
+    let y = at.y - s.y * 0.5 - 3.0
+    fill_round(rect(x, y, s.x + 14.0, s.y + 6.0), 5.0, rgb(0.16, 0.15, 0.19, 0.95))
+    draw_text(t, x + 7.0, y + 3.0, style)
+}
+pub fn draw_ruler(across: Rect, down: Rect, color: Rgba) needs { Mac } {
+    if across.w > 1.0 {
+        stroke_with(ink(color))
+        let y = across.mid_y()
+        let p = path()
+        width(p, 1.5)
+        for x in [across.x, across.max_x()] {
+            move_to(p, x, y - 6.0)
+            line_to(p, x, y + 6.0)
+        }
+        move_to(p, across.x, y)
+        line_to(p, across.max_x(), y)
+        stroke(p)
+        ruler_tag("${round_i64(across.w)} px", pt(across.mid_x(), y), true)
+    }
+    if down.h > 1.0 {
+        stroke_with(ink(color))
+        let x = down.mid_x()
+        let p = path()
+        width(p, 1.5)
+        for y in [down.y, down.max_y()] {
+            move_to(p, x - 6.0, y)
+            line_to(p, x + 6.0, y)
+        }
+        move_to(p, x, down.y)
+        line_to(p, x, down.max_y())
+        stroke(p)
+        ruler_tag("${round_i64(down.h)} px", pt(x + 8.0, down.mid_y()), false)
+    }
+}
+
+priv fn draw_mark(s: Scene, m: Mark, size: Pt) needs { Mac } {
+    if m.image != 0 {
+        save_state()
+        shadow(0.30, 12.0, -4.0)
+        draw_image(m.image, mark_box(m), Rect {}, OVER)
+        restore_state()
+        return
+    }
+    match m.kind {
+        .Line => {
+            stroke_with(ink(m.color))
+            let p = path()
+            width(p, m.stroke)
+            round_caps(p)
+            move_to(p, m.from.x, m.from.y)
+            line_to(p, m.to.x, m.to.y)
+            stroke(p)
+        }
+        .Arrow => draw_arrow(m)
+        .Rect => draw_shape(round_rect(mark_box(m), 5.0), m)
+        .Oval => draw_shape(oval(mark_box(m)), m)
+        .Pen => draw_pen(m)
+        .Highlighter => draw_highlight(m)
+        .Text => draw_label(m)
+        .Counter => draw_counter(m)
+        .Blur => draw_blur(s, m, size)
+        .Magnifier => draw_magnifier(s, m)
+        .Measure => draw_ruler(m.across, m.down, m.color)
+        .Select | .Backdrop | .Spotlight | .Crop => {}
+    }
+}
+
+/// Darkens everything outside the spotlights.
+priv fn draw_spotlights(s: Scene, size: Pt) needs { Mac } {
+    let mask = rect_path(rect(0.0, 0.0, size.x, size.y))
+    let any = false
+    for m in s.marks {
+        if m.kind == .Spotlight {
+            call1(mask, c"appendBezierPath:", round_rect(mark_box(m), 8.0))
+            any = true
+        }
+    }
+    if s.draft is .Some(d) {
+        if d.kind == .Spotlight {
+            call1(mask, c"appendBezierPath:", round_rect(mark_box(d), 8.0))
+            any = true
+        }
+    }
+    if !any { return }
+    call1(mask, c"setWindingRule:", 1)
+    fill_with(white(0.0, 0.54))
+    fill(mask)
+}
+
+/// Scales `img` until it covers `r`, centred.
+pub fn draw_cover(img: u64, r: Rect) needs { Mac } {
+    let s = image_size(img)
+    let k = std.f64.max(r.w / s.x, r.h / s.y)
+    let w = s.x * k
+    let h = s.y * k
+    draw_image(img, rect(r.x + (r.w - w) * 0.5, r.y + (r.h - h) * 0.5, w, h), Rect {}, COPY)
+}
+pub fn wallpaper_url(screen: u64) -> u64 needs { Mac } {
+    msg1(msg(cls(c"NSWorkspace"), c"sharedWorkspace"), c"desktopImageURLForScreen:", screen)
+}
+/// The desktop picture, or 0 when there is none to read.
+pub fn wallpaper_image(screen: u64) -> u64 needs { Mac } {
+    let url = wallpaper_url(screen)
+    if url == 0 { return 0 }
+    let img = msg1(alloc(c"NSImage"), c"initWithContentsOfURL:", url)
+    if img == 0 { return 0 }
+    let _ = Mac.autorelease(img)
+    let s = image_size(img)
+    if s.x > 0.0 && s.y > 0.0 { img } else { 0 }
+}
+
+priv fn draw_frame(s: Scene, r: Rect) needs { Mac } {
+    match s.frame {
+        .None => {}
+        .Wallpaper => {
+            let img = wallpaper_image(main_screen())
+            if img != 0 {
+                draw_cover(img, r)
+            } else {
+                gradient_in(gradient([
+                    rgb(0.15, 0.12, 0.44, 1.0), rgb(0.42, 0.32, 0.78, 1.0), rgb(0.94, 0.65, 0.68, 1.0),
+                ]), r, 42.0)
+            }
+        }
+        .Gradient => gradient_in(gradient([
+            rgb(0.07, 0.14, 0.26, 1.0), rgb(0.14, 0.30, 0.48, 1.0), rgb(0.30, 0.52, 0.68, 1.0),
+        ]), r, 135.0)
+        .Solid => {
+            fill_with(ink(s.frame_color))
+            Mac.rect_fill(r)
+        }
+    }
+}
+
+// ---- The whole scene ----
+
+pub fn scene_pad(s: Scene) -> f64 { if s.frame == .None { 0.0 } else { FRAME_PAD } }
+/// Size in points, frame included.
+pub fn scene_size(s: Scene) -> Pt needs { Mac } {
+    let b = if s.image == 0 { pt(640.0, 480.0) } else { image_size(s.image) }
+    let pad = scene_pad(s) * 2.0
+    pt(b.x + pad, b.y + pad)
+}
+
+/// Draws the scene at `origin`, scaled, and leaves the context in image coordinates.
+/// Close it with `scene_end`, after drawing anything that belongs on top.
+pub fn scene_begin(s: Scene, origin: Pt, zoom: f64) needs { Mac } {
+    let size = image_size(s.image)
+    let full = scene_size(s)
+    let pad = scene_pad(s)
+    save_state()
+    let t = msg(cls(c"NSAffineTransform"), c"transform")
+    let _ = Mac.d2(t, sel(c"translateXBy:yBy:"), origin.x, origin.y)
+    call_num(t, c"scaleBy:", zoom)
+    call(t, c"concat")
+    draw_frame(s, rect(0.0, 0.0, full.x, full.y))
+
+    save_state()
+    let inner = msg(cls(c"NSAffineTransform"), c"transform")
+    let _ = Mac.d2(inner, sel(c"translateXBy:yBy:"), pad, pad)
+    call(inner, c"concat")
+    let base = rect(0.0, 0.0, size.x, size.y)
+    if s.frame != .None {
+        save_state()
+        shadow(0.42, 28.0, -10.0)
+        fill_round(base, FRAME_RADIUS, plain_white())
+        restore_state()
+        clip_to(round_rect(base, FRAME_RADIUS))
+    }
+    draw_image(s.image, base, Rect {}, OVER)
+
+    // Blurs change the picture itself, then the spotlights dim it, then come the other marks.
+    for m in s.marks { if m.kind == .Blur { draw_mark(s, m, size) } }
+    if s.draft is .Some(d) { if d.kind == .Blur { draw_mark(s, d, size) } }
+    draw_spotlights(s, size)
+    for i in 0..s.marks.len() {
+        if s.marks[i].kind == .Blur || s.marks[i].kind == .Spotlight { continue }
+        if s.hidden is .Some(h) { if h == i { continue } }
+        draw_mark(s, s.marks[i], size)
+    }
+    if s.draft is .Some(d) { if d.kind != .Blur && d.kind != .Spotlight { draw_mark(s, d, size) } }
+}
+pub fn scene_end() needs { Mac } {
+    restore_state()
+    restore_state()
+}
+
+/// The finished picture at full resolution.
+pub fn render_scene(s: Scene) -> u64 needs { Mac } {
+    let size = scene_size(s)
+    let rep = bitmap(px(size.x, s.scale), px(size.y, s.scale), size)
+    draw_into(rep, true)
+    scene_begin(s, Pt {}, 1.0)
+    scene_end()
+    restore_state()
+    image_of(rep, size)
+}
+
+/// Copies `from` (all of it when empty) into a new image of `size` points.
+pub fn resample(image: u64, from: Rect, size: Pt, scale: f64, smooth: bool) -> u64 needs { Mac } {
+    let rep = bitmap(px(size.x, scale), px(size.y, scale), size)
+    draw_into(rep, smooth)
+    draw_image(image, rect(0.0, 0.0, size.x, size.y), from, COPY)
+    restore_state()
+    image_of(rep, size)
+}
+
+/// Puts `image` in the scene, together with a bitmap to read colours and edges from.
+pub fn set_scene_image(mut s: Scene, image: u64) needs { Mac } {
+    let size = image_size(image)
+    let copy = resample(image, Rect {}, size, s.scale, false)
+    s.image = image
+    s.rgba = first(msg(copy, c"representations"))
+}
+
+// ---- Reading the picture ----
+
+priv fn pixel_at(s: Scene, p: Pt) -> Option<(u64, u64)> needs { Mac } {
+    if s.rgba == 0 || s.image == 0 { return .None }
+    let size = image_size(s.image)
+    if p.x < 0.0 || p.y < 0.0 || p.x >= size.x || p.y >= size.y { return .None }
+    let b = pixels_of(s.rgba)
+    let x = std.f64.floor(p.x * s.scale).to_i64()
+    let y = std.f64.floor((size.y - 1.0 - p.y) * s.scale).to_i64()
+    .Some((
+        std.num.clamp(x, 0, b.w.to_i64() - 1).to_u64(),
+        std.num.clamp(y, 0, b.h.to_i64() - 1).to_u64(),
+    ))
+}
+
+pub fn color_at(s: Scene, p: Pt) -> Option<Rgba> needs { Mac } {
+    let .Some((x, y)) = pixel_at(s, p) else { return .None }
+    let b = pixels_of(s.rgba)
+    let c: [u8; 4] = [0, 0, 0, 0]
+    let _ = Mac.peek_bytes(mut c, b.at + y * b.row + x * 4, 4)
+    .Some(Rgba { r: c[0].to_f64() / 255.0, g: c[1].to_f64() / 255.0, b: c[2].to_f64() / 255.0 })
+}
+
+/// How far the colour under `p` runs, as a horizontal and a vertical bar.
+pub fn rulers_at(s: Scene, p: Pt) -> Option<(Rect, Rect)> needs { Mac } {
+    let .Some((x, y)) = pixel_at(s, p) else { return .None }
+    let b = pixels_of(s.rgba)
+    let r = Mac.core_measure(b.at, b.len(), b.w.to_u32(), b.h.to_u32(), x.to_u32(), y.to_u32(), 36)
+    let k = s.scale
+    let high = image_size(s.image).y
+    let wide = (r.right + 1 - r.left).to_f64() / k
+    let tall = (r.bottom + 1 - r.top).to_f64() / k
+    .Some((
+        rect(r.left.to_f64() / k, p.y - 1.0, std.f64.max(1.0, wide), 2.0),
+        rect(p.x - 1.0, high - (r.bottom + 1).to_f64() / k, 2.0, std.f64.max(1.0, tall)),
+    ))
+}

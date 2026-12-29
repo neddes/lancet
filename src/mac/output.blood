@@ -1,0 +1,170 @@
+namespace lancet
+
+// Getting a finished image out: clipboard, disk, and what happens after a capture.
+
+/// Raw pixels of a bitmap rep, as an address and sizes.
+@derive(Copy)
+pub struct Pixels { pub at: u64, pub w: u64, pub h: u64, pub row: u64 }
+
+pub fn Pixels.len(p: Pixels) -> u64 { p.row * p.h }
+pub fn pixels_of(rep: u64) -> Pixels needs { Mac } {
+    Pixels {
+        at: msg(rep, c"bitmapData")
+        w: msg(rep, c"pixelsWide")
+        h: msg(rep, c"pixelsHigh")
+        row: msg(rep, c"bytesPerRow")
+    }
+}
+
+priv fn flatten(image: u64, scale: f64) -> u64 needs { Mac } {
+    if image == 0 { return 0 }
+    let size = image_size(image)
+    if size.x <= 0.0 || size.y <= 0.0 { return 0 }
+    let w = round_i64(size.x * scale)
+    let h = round_i64(size.y * scale)
+    if w <= 0 || h <= 0 { return 0 }
+    let rep = bitmap(w.to_u64(), h.to_u64(), size)
+    let all = rect(0.0, 0.0, size.x, size.y)
+    draw_into(rep, true)
+    fill_with(clear())
+    Mac.rect_fill(all)
+    draw_image(image, all, Rect {}, COPY)
+    restore_state()
+    rep
+}
+
+priv fn encoded(rep: u64, kind: u64, properties: u64) -> u64 needs { Mac } {
+    msg2(rep, c"representationUsingType:properties:", kind, properties)
+}
+
+/// PNG bytes as `NSData`, written by Lancet's own encoder.
+priv fn png_data(rep: u64, scale: f64) -> u64 needs { Mac } {
+    let p = pixels_of(rep)
+    if p.at == 0 || p.w == 0 || p.h == 0 { return 0 }
+    let cap = p.w * p.h * 4 + 65536
+    let out = msg1(cls(c"NSMutableData"), c"dataWithLength:", cap)
+    let n = Mac.core_png_buf(
+        p.at, p.len(), p.w.to_u32(), p.h.to_u32(), px(1.0, scale).to_u32(), 1, msg(out, c"mutableBytes"), cap,
+    )
+    if n == 0 || n > cap { return encoded(rep, 4, dict()) }
+    call1(out, c"setLength:", n)
+    out
+}
+
+pub fn copy_image(image: u64, backing: f64) -> bool needs { Mac } {
+    let scale = if cfg().copy_as_retina { std.f64.max(1.0, backing) } else { 1.0 }
+    let rep = flatten(image, scale)
+    if rep == 0 { return false }
+    let png = png_data(rep, scale)
+    let board = msg(cls(c"NSPasteboard"), c"generalPasteboard")
+    call(board, c"clearContents")
+    if png != 0 {
+        call2(board, c"setData:forType:", png, constant(c"NSPasteboardTypePNG"))
+        return true
+    }
+    let tiff = msg(rep, c"TIFFRepresentation")
+    if tiff == 0 { return false }
+    call2(board, c"setData:forType:", tiff, constant(c"NSPasteboardTypeTIFF"))
+    true
+}
+pub fn copy_text(text: str) needs { Mac } {
+    let board = msg(cls(c"NSPasteboard"), c"generalPasteboard")
+    call(board, c"clearContents")
+    call2(board, c"setString:forType:", ns(text), constant(c"NSPasteboardTypeString"))
+}
+
+priv fn file_manager() -> u64 needs { Mac } { msg(cls(c"NSFileManager"), c"defaultManager") }
+pub fn make_dirs(path: str) needs { Mac } {
+    let _ = Mac.b4(file_manager(), sel(c"createDirectoryAtPath:withIntermediateDirectories:attributes:error:"), ns(path), 1, 0, 0)
+}
+pub fn remove_file(path: str) needs { Mac } { call2(file_manager(), c"removeItemAtPath:error:", ns(path), 0) }
+pub fn home() -> str needs { Mac } { text_of(Mac.home_dir()) }
+
+/// `Lancet 2026-01-31 at 09.41.00.png` in the screenshots folder, numbered when it is taken.
+priv fn fresh_path(folder: str, jpeg: bool) -> str needs { Mac } {
+    let dir = if folder.is_empty() { std.path.join(home(), "Desktop") } else { folder.clone() }
+    make_dirs(dir)
+    let f = new(c"NSDateFormatter")
+    call1(f, c"setDateFormat:", lit(c"yyyy-MM-dd 'at' HH.mm.ss"))
+    let stamp = text_of(msg1(f, c"stringFromDate:", msg(cls(c"NSDate"), c"date")))
+    let ext = if jpeg { "jpg" } else { "png" }
+    let out = std.path.join(dir, "Lancet $stamp.$ext")
+    let n = 2
+    while flag1(file_manager(), c"fileExistsAtPath:", ns(out)) {
+        out = std.path.join(dir, "Lancet $stamp ($n).$ext")
+        n += 1
+    }
+    out
+}
+
+priv fn jpeg_data(rep: u64, quality: f64) -> u64 needs { Mac } {
+    let props = dict()
+    let q = boxed(quality)
+    let cg = msg(rep, c"CGImage")
+    if cg != 0 {
+        put(props, constant(c"kCGImageDestinationLossyCompressionQuality"), q)
+        let out = msg(cls(c"NSMutableData"), c"data")
+        let dest = Mac.dest_from_data(out, lit(c"public.jpeg"), 1, 0)
+        if dest != 0 {
+            Mac.dest_add(dest, cg, props)
+            let ok = Mac.dest_finalize(dest)
+            Mac.cf_release(dest)
+            if ok { return out }
+        }
+    }
+    put(props, constant(c"NSImageCompressionFactor"), q)
+    encoded(rep, 3, props)
+}
+
+/// Saves to `path`, or to a fresh name in the screenshots folder when it is empty.
+/// Answers the path written, or nothing when it failed.
+pub fn save_image(image: u64, backing: f64, path: str) -> str needs { Mac } {
+    let s = cfg()
+    let scale = if s.downscale_retina { 1.0 } else { std.f64.max(1.0, backing) }
+    let rep = flatten(image, scale)
+    if rep == 0 { return "" }
+    let p = pixels_of(rep)
+    let jpeg = if !path.is_empty() {
+        let low = std.text.lower(path)
+        low.ends_with(".jpg") || low.ends_with(".jpeg")
+    } else {
+        s.save_format == "auto" && p.at != 0 && Mac.core_use_jpeg(p.at, p.len(), p.w.to_u32(), p.h.to_u32()) != 0
+    }
+    let out = if path.is_empty() { fresh_path(s.screenshots_folder, jpeg) } else { path.clone() }
+    if !jpeg && p.at != 0 {
+        let n = Mac.core_png_file(
+            p.at, p.len(), p.w.to_u32(), p.h.to_u32(), px(1.0, scale).to_u32(), 1, std.bytes.of_str(out).view_of(),
+        )
+        if n > 0 { return out }
+    }
+    let data = if jpeg {
+        jpeg_data(rep, std.f64.clamp(s.jpeg_quality.to_f64() / 100.0, 0.4, 1.0))
+    } else {
+        encoded(rep, 4, dict())
+    }
+    if data == 0 || !Mac.b3(data, sel(c"writeToFile:options:error:"), ns(out), 1, 0) { return "" }
+    out
+}
+
+/// What the settings ask for once a picture is taken.
+pub fn captured_image(image: u64, scale: f64, area: bool) needs { Mac } {
+    if image == 0 { return }
+    let s = cfg()
+    if s.play_sound { call(msg1(cls(c"NSSound"), c"soundNamed:", lit(c"Pop")), c"play") }
+    if s.after_copy { let _ = copy_image(image, scale) }
+    if s.after_save { let _ = save_image(image, scale, "") }
+    if s.after_show {
+        notify("Taken")
+        if area && s.after_area_crop == "thumbnail" {
+            show_thumbnail(image, scale)
+        } else {
+            open_editor(image, scale)
+        }
+    } else if s.after_copy {
+        notify("Copied")
+    } else if s.after_save {
+        notify("Saved")
+    } else {
+        notify("Taken")
+    }
+}

@@ -1,0 +1,133 @@
+namespace lancet
+
+// `lancet annotate`: turns the marks from the command line into a scene and renders it, no window.
+// The command line counts from the top left; scenes count from the bottom left.
+
+priv fn json_num(v: std.json.Value, key: str, missing: f64) -> f64 {
+    let f = v.get(key) catch { NotFound { .. } => return missing }
+    if f.as_f64() is .Some(x) { return x }
+    if f.as_bool() is .Some(b) { return if b { 1.0 } else { 0.0 } }
+    if f.as_str() is .Some(s) { return std.num.parse_f64(s.trim()) ?? 0.0 }
+    0.0
+}
+priv fn json_text(v: std.json.Value, key: str) -> str {
+    let f = v.get(key) catch { NotFound { .. } => return "" }
+    f.as_str() ?? ""
+}
+
+/// Reads `--ops`: a JSON list of marks. Anything that isn't one is skipped.
+pub fn parse_ops(text: str) -> Vec<AnnotateOp> {
+    let out: Vec<AnnotateOp> = []
+    if text.is_empty() { return out }
+    let all = std.json.Value.parse(text) catch { std.json.Bad { .. } => return out }
+    if !all.is_array() { return out }
+    for i in 0..all.len() {
+        let v = all.at(i) catch { NotFound { .. } => break }
+        if !v.is_object() { continue }
+        out.push(AnnotateOp {
+            kind: json_text(v, "kind")
+            x: json_num(v, "x", 0.0)
+            y: json_num(v, "y", 0.0)
+            x2: json_num(v, "x2", 0.0)
+            y2: json_num(v, "y2", 0.0)
+            w: json_num(v, "w", 0.0)
+            h: json_num(v, "h", 0.0)
+            text: json_text(v, "text")
+            color: json_text(v, "color")
+            stroke: json_num(v, "stroke", 4.0)
+            style: json_text(v, "style")
+            counter: json_num(v, "counter", 0.0).to_i32()
+        })
+    }
+    out
+}
+
+/// The mark an op stands for in a picture `high` points tall. `next` numbers counters without one.
+priv fn mark_from(s: Scene, op: AnnotateOp, high: f64, mut next: i64) -> Option<Mark> needs { Mac } {
+    let kind = std.text.lower(op.kind)
+    let style = std.text.lower(op.style)
+    let marker = if kind == "highlight" { MARKER } else { ACCENT }
+    let area_from = pt(op.x, high - (op.y + op.h))
+    let area_to = pt(op.x + op.w, high - op.y)
+    let m = Mark {
+        color: if op.color.is_empty() { marker } else { parse_hex(op.color, marker) }
+        stroke: if op.stroke <= 0.0 { 4.0 } else { op.stroke }
+        from: area_from
+        to: area_to
+    }
+    let start = pt(op.x, high - op.y)
+    if kind == "highlight" {
+        m.kind = .Highlighter
+    } else if kind == "arrow" || kind == "line" {
+        m.kind = if kind == "arrow" { .Arrow } else { .Line }
+        m.from = start
+        m.to = pt(op.x2, high - op.y2)
+        m.style = if style == "straight" { 0 } else if style == "double" { 2 } else { 1 }
+    } else if kind == "rect" || kind == "oval" {
+        m.kind = if kind == "rect" { .Rect } else { .Oval }
+        m.filled = style == "filled"
+    } else if kind == "text" {
+        m.kind = .Text
+        m.from = start
+        m.text = op.text.clone()
+        m.filled = style != "plain"
+    } else if kind == "counter" {
+        m.kind = .Counter
+        m.from = start
+        m.number = op.counter.to_i64()
+        if op.counter <= 0 {
+            m.number = next
+            next += 1
+        }
+    } else if kind == "blur" || kind == "pixelate" || kind == "erase" {
+        m.kind = .Blur
+        m.style = if kind == "pixelate" { 1 } else if kind == "erase" { 2 } else { 0 }
+    } else if kind == "spotlight" {
+        m.kind = .Spotlight
+    } else if kind == "magnifier" {
+        let r = std.f64.max(24.0, op.w * 0.5)
+        m.kind = .Magnifier
+        m.from = pt(start.x - r, start.y - r)
+        m.to = pt(start.x + r, start.y + r)
+    } else if kind == "measure" {
+        let .Some((across, down)) = rulers_at(s, start) else { return .None }
+        m.kind = .Measure
+        m.across = across
+        m.down = down
+    } else {
+        return .None
+    }
+    .Some(m)
+}
+
+/// Crop, marks, frame, resize: in that order.
+pub fn annotate_image(image: u64, scale: f64, req: CliRequest) -> u64 needs { Mac } {
+    if image == 0 { return 0 }
+    let s = Scene { scale: std.f64.max(1.0, scale) }
+    let size = image_size(image)
+    let base = image
+    if req.has_crop {
+        let c = rect(req.cx, size.y - (req.cy + req.ch), req.cw, req.ch).overlap(rect(0.0, 0.0, size.x, size.y))
+        if c.w >= 4.0 && c.h >= 4.0 {
+            size = pt(c.w, c.h)
+            base = resample(image, c, size, s.scale, false)
+        }
+    }
+    set_scene_image(mut s, base)
+    let next: i64 = 1
+    for op in req.ops {
+        if mark_from(s, op, size.y, mut next) is .Some(m) { s.marks.push(m.clone()) }
+    }
+    for op in parse_ops(req.ops_json) {
+        if mark_from(s, op, size.y, mut next) is .Some(m) { s.marks.push(m.clone()) }
+    }
+    let frame = std.text.lower(req.backdrop)
+    if frame == "wallpaper" { s.frame = .Wallpaper }
+    else if frame == "gradient" { s.frame = .Gradient }
+    else if frame == "solid" { s.frame = .Solid }
+    let out = render_scene(s)
+    if req.has_resize && req.resize_w >= 16.0 && req.resize_h >= 16.0 {
+        out = resample(out, Rect {}, pt(req.resize_w, req.resize_h), s.scale, true)
+    }
+    out
+}

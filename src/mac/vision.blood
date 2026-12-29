@@ -1,0 +1,50 @@
+namespace lancet
+
+// Reading text and QR codes out of a picture with Apple's Vision.
+
+pub struct Found { pub codes: Vec<str> = [], pub lines: Vec<str> = [] }
+
+/// Codes win over text: a QR code is what you were pointing at.
+pub fn Found.text(f: Found) -> str { std.text.join(if f.codes.is_empty() { f.lines.clone() } else { f.codes.clone() }, "\n") }
+
+priv fn add_text(mut out: Vec<str>, o: u64) needs { Mac } {
+    let t = text_of(o)
+    if !t.is_empty() { out.push(t) }
+}
+
+pub fn read_picture(cg: u64) -> Found needs { Mac } {
+    let codes = new(c"VNDetectBarcodesRequest")
+    let text = new(c"VNRecognizeTextRequest")
+    call1(text, c"setRecognitionLevel:", 0)
+    call1(text, c"setUsesLanguageCorrection:", 1)
+    let h = Mac.autorelease(msg2(alloc(c"VNImageRequestHandler"), c"initWithCGImage:options:", cg, dict()))
+    call2(h, c"performRequests:error:", array([codes, text]), 0)
+    let out = Found {}
+    let a = msg(codes, c"results")
+    for i in 0..count(a) { add_text(mut out.codes, msg(at(a, i), c"payloadStringValue")) }
+    let b = msg(text, c"results")
+    for i in 0..count(b) { add_text(mut out.lines, msg(first(msg1(at(b, i), c"topCandidates:", 1)), c"string")) }
+    out
+}
+
+/// Reads `img` in the background and puts what it finds on the clipboard.
+pub fn read_text_in(img: u64) needs { Mac } {
+    let cg = cg_of(img)
+    if cg != 0 { Mac.dispatch_async(Mac.dispatch_queue(25, 0), block(Mac.read_cb().raw(), cg)) }
+}
+@c_fn("lc_read")
+pub fn lc_read(b: u64) {
+    provide { Mac } { on_main(Mac.read_done_cb().raw(), ns(read_picture(captured(b)).text())) }
+}
+@c_fn("lc_read_done")
+pub fn lc_read_done(b: u64) {
+    provide { Mac } {
+        let t = text_of(captured(b))
+        if t.is_empty() {
+            notify("No Text or QR Found")
+        } else {
+            copy_text(t)
+            notify("Copied")
+        }
+    }
+}

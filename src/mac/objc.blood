@@ -1,0 +1,366 @@
+namespace lancet
+
+// Calling AppKit straight from Blood. Objects, classes and selectors are plain `u64` words, and
+// every message goes through a typed declaration of `objc_msgSend`, so the compiler lays out the
+// arguments exactly as clang would.
+//
+// Memory: `new`, `alloc_frame` and the helpers return autoreleased objects. Keep one by handing it
+// to a parent (a view, an array) or with `set_prop` / `set_global`, which retain.
+
+/// Point or size.
+@repr(C) @derive(Copy, Eq)
+pub struct Pt { pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+@repr(C) @derive(Copy, Eq)
+pub struct Rect { pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 0.0, pub h: f64 = 0.0 }
+
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+pub fn pt(x: f64, y: f64) -> Pt { Pt { x, y } }
+
+pub fn Rect.mid_x(r: Rect) -> f64 { r.x + r.w * 0.5 }
+pub fn Rect.mid_y(r: Rect) -> f64 { r.y + r.h * 0.5 }
+pub fn Rect.max_x(r: Rect) -> f64 { r.x + r.w }
+pub fn Rect.max_y(r: Rect) -> f64 { r.y + r.h }
+pub fn Rect.inset(r: Rect, dx: f64, dy: f64) -> Rect {
+    Rect { x: r.x + dx, y: r.y + dy, w: r.w - dx * 2.0, h: r.h - dy * 2.0 }
+}
+pub fn Rect.offset(r: Rect, dx: f64, dy: f64) -> Rect { Rect { x: r.x + dx, y: r.y + dy, ..r } }
+pub fn Rect.has(r: Rect, p: Pt) -> bool {
+    p.x >= r.x && p.x < r.max_x() && p.y >= r.y && p.y < r.max_y()
+}
+pub fn Rect.overlap(a: Rect, b: Rect) -> Rect {
+    let x = std.f64.max(a.x, b.x)
+    let y = std.f64.max(a.y, b.y)
+    let w = std.f64.min(a.max_x(), b.max_x()) - x
+    let h = std.f64.min(a.max_y(), b.max_y()) - y
+    if w <= 0.0 || h <= 0.0 { return Rect {} }
+    Rect { x, y, w, h }
+}
+pub fn Rect.union(a: Rect, b: Rect) -> Rect {
+    if a.w <= 0.0 || a.h <= 0.0 { return b }
+    if b.w <= 0.0 || b.h <= 0.0 { return a }
+    let x = std.f64.min(a.x, b.x)
+    let y = std.f64.min(a.y, b.y)
+    Rect { x, y, w: std.f64.max(a.max_x(), b.max_x()) - x, h: std.f64.max(a.max_y(), b.max_y()) - y }
+}
+
+/// Round half away from zero to an integer, like C `llround`.
+pub fn round_i64(x: f64) -> i64 { std.f64.round(x).to_i64() }
+/// Points to device pixels, never less than one.
+pub fn px(points: f64, scale: f64) -> u64 { std.num.max(1, round_i64(points * scale)).to_u64() }
+
+pub extern service Mac {
+    fn objc_cls(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn objc_sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn alloc_class(sup: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair"
+    fn register_class(c: u64) = "objc_registerClassPair"
+    fn add_method(c: u64, s: u64, imp: u64, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn superclass(c: u64) -> u64 = "class_getSuperclass"
+    fn set_assoc(o: u64, key: u64, v: u64, policy: u64) = "objc_setAssociatedObject"
+    fn get_assoc(o: u64, key: u64) -> u64 = "objc_getAssociatedObject"
+    fn retain(o: u64) -> u64 = "objc_retain"
+    fn release(o: u64) = "objc_release"
+    fn autorelease(o: u64) -> u64 = "objc_autorelease"
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush"
+    fn pool_pop(p: u64) = "objc_autoreleasePoolPop"
+
+    // One declaration per argument shape.
+    fn m0(o: u64, s: u64) -> u64 = "objc_msgSend"
+    fn m1(o: u64, s: u64, a: u64) -> u64 = "objc_msgSend"
+    fn m2(o: u64, s: u64, a: u64, b: u64) -> u64 = "objc_msgSend"
+    fn m3(o: u64, s: u64, a: u64, b: u64, c: u64) -> u64 = "objc_msgSend"
+    fn m4(o: u64, s: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "objc_msgSend"
+    fn b0(o: u64, s: u64) -> bool = "objc_msgSend"
+    fn b1(o: u64, s: u64, a: u64) -> bool = "objc_msgSend"
+    fn b3(o: u64, s: u64, a: u64, b: u64, c: u64) -> bool = "objc_msgSend"
+    fn b4(o: u64, s: u64, a: u64, b: u64, c: u64, d: u64) -> bool = "objc_msgSend"
+    fn i0(o: u64, s: u64) -> i32 = "objc_msgSend"
+    fn d0(o: u64, s: u64) -> f64 = "objc_msgSend"
+    fn d1(o: u64, s: u64, a: f64) -> u64 = "objc_msgSend"
+    fn d2(o: u64, s: u64, a: f64, b: f64) -> u64 = "objc_msgSend"
+    fn d4(o: u64, s: u64, a: f64, b: f64, c: f64, d: f64) -> u64 = "objc_msgSend"
+    fn m1d1(o: u64, s: u64, a: u64, b: f64) -> u64 = "objc_msgSend"
+    fn d1m1(o: u64, s: u64, a: f64, b: u64) -> u64 = "objc_msgSend"
+    fn d1m2(o: u64, s: u64, a: f64, b: u64, c: u64) -> u64 = "objc_msgSend"
+    fn d3m2(o: u64, s: u64, a: f64, b: f64, c: f64, d: u64, e: u64) -> u64 = "objc_msgSend"
+    fn m1d1m1(o: u64, s: u64, a: u64, b: f64, c: u64) -> u64 = "objc_msgSend"
+    fn p0(o: u64, s: u64) -> Pt = "objc_msgSend"
+    fn p0m1(o: u64, s: u64, a: u64) -> Pt = "objc_msgSend"
+    fn p1(o: u64, s: u64, move a: Pt) -> u64 = "objc_msgSend"
+    fn p1m1(o: u64, s: u64, move a: Pt, b: u64) -> u64 = "objc_msgSend"
+    fn p1m2(o: u64, s: u64, move a: Pt, b: u64, c: u64) -> u64 = "objc_msgSend"
+    fn m1p1(o: u64, s: u64, a: u64, move b: Pt) -> u64 = "objc_msgSend"
+    fn p1m1_p(o: u64, s: u64, move a: Pt, b: u64) -> Pt = "objc_msgSend"
+    fn p3(o: u64, s: u64, move a: Pt, move b: Pt, move c: Pt) -> u64 = "objc_msgSend"
+    fn p1r1(o: u64, s: u64, move a: Pt, move b: Rect, c: u64, d: f64) -> u64 = "objc_msgSend"
+    fn r0(o: u64, s: u64) -> Rect = "objc_msgSend"
+    fn r1(o: u64, s: u64, move a: Rect) -> u64 = "objc_msgSend"
+    fn r1m1(o: u64, s: u64, move a: Rect, b: u64) -> u64 = "objc_msgSend"
+    fn r1m2(o: u64, s: u64, move a: Rect, b: u64, c: u64) -> u64 = "objc_msgSend"
+    fn r1m3(o: u64, s: u64, move a: Rect, b: u64, c: u64, d: u64) -> u64 = "objc_msgSend"
+    fn r1d1(o: u64, s: u64, move a: Rect, b: f64) -> u64 = "objc_msgSend"
+    fn r1d2(o: u64, s: u64, move a: Rect, b: f64, c: f64) -> u64 = "objc_msgSend"
+    fn r2m1d1(o: u64, s: u64, move a: Rect, move b: Rect, c: u64, d: f64) -> u64 = "objc_msgSend"
+    fn dash(o: u64, s: u64, @ptr pattern: [f64], n: u64, phase: f64) -> u64 = "objc_msgSend"
+    fn objects(o: u64, s: u64, @ptr xs: [u64], n: u64) -> u64 = "objc_msgSend"
+    fn bytes(o: u64, s: u64, @ptr xs: [u8], n: u64, encoding: u64) -> u64 = "objc_msgSend"
+    fn bitmap(
+        o: u64, s: u64, planes: u64, w: u64, h: u64, bits: u64, samples: u64, alpha: bool, planar: bool,
+        space: u64, format: u64, row: u64, pixel: u64,
+    ) -> u64 = "objc_msgSend"
+    fn super0(@ptr to: [u64], s: u64) -> u64 = "objc_msgSendSuper"
+    fn super1(@ptr to: [u64], s: u64, a: u64) -> u64 = "objc_msgSendSuper"
+    fn super_flag(@ptr to: [u64], s: u64) -> bool = "objc_msgSendSuper"
+
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(p: u64) = "free"
+    fn poke(dst: u64, @ptr src: [u64], n: u64) -> u64 = "memcpy"
+    fn peek(@ptr mut dst: [u64], src: u64, n: u64) -> u64 = "memcpy"
+    fn peek_bytes(@ptr mut dst: [u8], src: u64, n: u64) -> u64 = "memcpy"
+    fn copy(dst: u64, src: u64, n: u64) -> u64 = "memcpy"
+    fn strlen(p: u64) -> u64 = "strlen"
+    fn dlsym(handle: i64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn getpid() -> i32 = "getpid"
+    fn random() -> u32 = "arc4random"
+
+    fn dispatch_async(queue: u64, block: u64) = "dispatch_async"
+    fn dispatch_sync(queue: u64, block: u64) = "dispatch_sync"
+    fn dispatch_after(at: u64, queue: u64, block: u64) = "dispatch_after"
+    fn dispatch_time(base: u64, nanos: i64) -> u64 = "dispatch_time"
+    fn dispatch_queue(class: u64, flags: u64) -> u64 = "dispatch_get_global_queue"
+    fn semaphore(value: i64) -> u64 = "dispatch_semaphore_create"
+    fn semaphore_signal(s: u64) -> i64 = "dispatch_semaphore_signal"
+    fn semaphore_wait(s: u64, until: u64) -> i64 = "dispatch_semaphore_wait"
+
+    fn rect_fill(move r: Rect) = "NSRectFill"
+    fn rect_fill_op(move r: Rect, op: u64) = "NSRectFillUsingOperation"
+    fn beep() = "NSBeep"
+    fn home_dir() -> u64 = "NSHomeDirectory"
+    fn temp_dir() -> u64 = "NSTemporaryDirectory"
+
+    fn cf_release(o: u64) = "CFRelease"
+    fn image_width(i: u64) -> u64 = "CGImageGetWidth"
+    fn image_height(i: u64) -> u64 = "CGImageGetHeight"
+    fn image_retain(i: u64) -> u64 = "CGImageRetain"
+    fn image_release(i: u64) = "CGImageRelease"
+    fn image_crop(i: u64, move r: Rect) -> u64 = "CGImageCreateWithImageInRect"
+    fn image_create(
+        w: u64, h: u64, bits: u64, pixel: u64, row: u64, space: u64, info: u32,
+        provider: u64, decode: u64, interpolate: bool, intent: i32,
+    ) -> u64 = "CGImageCreate"
+    fn provider_from_data(data: u64) -> u64 = "CGDataProviderCreateWithCFData"
+    fn provider_release(p: u64) = "CGDataProviderRelease"
+    fn rgb_space() -> u64 = "CGColorSpaceCreateDeviceRGB"
+    fn space_release(s: u64) = "CGColorSpaceRelease"
+    fn bitmap_context(data: u64, w: u64, h: u64, bits: u64, row: u64, space: u64, info: u32) -> u64 = "CGBitmapContextCreate"
+    fn context_draw(c: u64, move r: Rect, image: u64) = "CGContextDrawImage"
+    fn context_release(c: u64) = "CGContextRelease"
+    fn source_from_url(url: u64, options: u64) -> u64 = "CGImageSourceCreateWithURL"
+    fn source_thumbnail(source: u64, index: u64, options: u64) -> u64 = "CGImageSourceCreateThumbnailAtIndex"
+    fn dest_from_data(data: u64, kind: u64, count: u64, options: u64) -> u64 = "CGImageDestinationCreateWithData"
+    fn dest_add(dest: u64, image: u64, properties: u64) = "CGImageDestinationAddImage"
+    fn dest_finalize(dest: u64) -> bool = "CGImageDestinationFinalize"
+    fn main_display() -> u32 = "CGMainDisplayID"
+    fn mouse_event(source: u64, kind: u32, move at: Pt, button: u32) -> u64 = "CGEventCreateMouseEvent"
+    fn wheel_event(source: u64, unit: u32, wheels: u32, w1: i32, w2: i32, w3: i32) -> u64 = "CGEventCreateScrollWheelEvent2"
+    fn event_at(event: u64, move at: Pt) = "CGEventSetLocation"
+    fn event_post(tap: u32, event: u64) = "CGEventPost"
+
+    fn event_target() -> u64 = "GetApplicationEventTarget"
+    fn install_handler(target: u64, handler: u64, count: u64, @ptr spec: [u32], user: u64, mut handle: u64) -> i32 = "InstallEventHandler"
+    fn event_param(event: u64, name: u32, kind: u32, actual: u64, size: u64, actual_size: u64, @ptr mut out: [u32]) -> i32 = "GetEventParameter"
+    fn register_hotkey(code: u32, mods: u32, id: u64, target: u64, options: u32, mut handle: u64) -> i32 = "RegisterEventHotKey"
+    fn unregister_hotkey(handle: u64) -> i32 = "UnregisterEventHotKey"
+
+    // Lancet's own kernels, called through their C names so pixels stay where AppKit put them.
+    fn core_png_buf(px: u64, len: u64, w: u32, h: u32, scale: u32, level: u8, out: u64, cap: u64) -> u64 = "bs_core_encode_png_buf"
+    fn core_png_file(px: u64, len: u64, w: u32, h: u32, scale: u32, level: u8, path: [u8]) -> u64 = "bs_core_encode_png_to_file"
+    fn core_use_jpeg(px: u64, len: u64, w: u32, h: u32) -> i32 = "bs_core_should_use_jpeg"
+    fn core_measure(px: u64, len: u64, w: u32, h: u32, x: u32, y: u32, threshold: u32) -> MeasureResult = "bs_core_measure_at"
+    fn core_pixelate(px: u64, len: u64, w: u32, h: u32, rx: u32, ry: u32, rw: u32, rh: u32, block: u32) = "bs_core_pixelate_region"
+    fn core_overlap(prev: u64, prev_len: u64, curr: u64, curr_len: u64, w: u32, prev_h: u32, curr_h: u32) -> u32 = "bs_core_find_scroll_overlap"
+    fn core_wallpaper_matches(cache: u64, key: [u8]) -> i32 = "bs_core_wp_cache_matches"
+    fn core_wallpaper_set(cache: u64, key: [u8], w: u32, h: u32, rgba: u64, len: u64) -> i32 = "bs_core_wp_cache_set"
+    fn core_wallpaper_compose(
+        cache: u64, solid: i32, r: u8, g: u8, b: u8, win: u64, win_len: u64, w: u32, h: u32,
+        pad_x: u32, pad_y: u32, radius: u32, out: u64, out_len: u64,
+    ) -> i32 = "bs_core_wp_compose"
+    fn core_load_settings(mut out: [u8]) -> u64 = "bs_core_load_settings_json"
+    fn core_default_settings(mut out: [u8]) -> u64 = "bs_core_default_settings_json"
+    fn core_save_settings(input: [u8]) -> i32 = "bs_core_save_settings_json"
+    fn core_ipc_serve() -> i32 = "bs_core_ipc_serve"
+    fn core_ipc_cleanup() = "bs_core_ipc_cleanup"
+
+    @c_symbol("lc_block_copy") fn block_copy_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("lc_block_dispose") fn block_dispose_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_yes") fn yes_cb() -> std.ffi.CFn<fn(u64, u64) -> bool>
+    @c_symbol("lc_tint") fn tint_cb() -> std.ffi.CFn<fn(u64, Rect) -> bool>
+    @c_symbol("lc_badge") fn badge_cb() -> std.ffi.CFn<fn(u64, Rect) -> bool>
+}
+
+pub fn cls(name: std.ffi.CStr) -> u64 needs { Mac } { Mac.objc_cls(name) }
+pub fn sel(name: std.ffi.CStr) -> u64 needs { Mac } { Mac.objc_sel(name) }
+
+// ---- Messages that answer an object or integer ----
+
+pub fn msg(o: u64, s: std.ffi.CStr) -> u64 needs { Mac } { Mac.m0(o, sel(s)) }
+pub fn msg1(o: u64, s: std.ffi.CStr, a: u64) -> u64 needs { Mac } { Mac.m1(o, sel(s), a) }
+pub fn msg2(o: u64, s: std.ffi.CStr, a: u64, b: u64) -> u64 needs { Mac } { Mac.m2(o, sel(s), a, b) }
+pub fn msg3(o: u64, s: std.ffi.CStr, a: u64, b: u64, c: u64) -> u64 needs { Mac } { Mac.m3(o, sel(s), a, b, c) }
+pub fn msg4(o: u64, s: std.ffi.CStr, a: u64, b: u64, c: u64, d: u64) -> u64 needs { Mac } { Mac.m4(o, sel(s), a, b, c, d) }
+
+// ---- Messages whose answer nobody needs ----
+
+pub fn call(o: u64, s: std.ffi.CStr) needs { Mac } { let _ = Mac.m0(o, sel(s)) }
+pub fn call1(o: u64, s: std.ffi.CStr, a: u64) needs { Mac } { let _ = Mac.m1(o, sel(s), a) }
+pub fn call2(o: u64, s: std.ffi.CStr, a: u64, b: u64) needs { Mac } { let _ = Mac.m2(o, sel(s), a, b) }
+pub fn call3(o: u64, s: std.ffi.CStr, a: u64, b: u64, c: u64) needs { Mac } { let _ = Mac.m3(o, sel(s), a, b, c) }
+pub fn call_num(o: u64, s: std.ffi.CStr, a: f64) needs { Mac } { let _ = Mac.d1(o, sel(s), a) }
+pub fn call_pt(o: u64, s: std.ffi.CStr, a: Pt) needs { Mac } { let _ = Mac.p1(o, sel(s), a) }
+pub fn call_rect(o: u64, s: std.ffi.CStr, a: Rect) needs { Mac } { let _ = Mac.r1(o, sel(s), a) }
+
+// ---- Messages that answer something else ----
+
+pub fn flag(o: u64, s: std.ffi.CStr) -> bool needs { Mac } { Mac.b0(o, sel(s)) }
+pub fn flag1(o: u64, s: std.ffi.CStr, a: u64) -> bool needs { Mac } { Mac.b1(o, sel(s), a) }
+pub fn num(o: u64, s: std.ffi.CStr) -> f64 needs { Mac } { Mac.d0(o, sel(s)) }
+pub fn size_of(o: u64, s: std.ffi.CStr) -> Pt needs { Mac } { Mac.p0(o, sel(s)) }
+pub fn rect_of(o: u64, s: std.ffi.CStr) -> Rect needs { Mac } { Mac.r0(o, sel(s)) }
+
+// ---- Making objects ----
+
+pub fn new(class: std.ffi.CStr) -> u64 needs { Mac } { Mac.autorelease(msg(msg(cls(class), c"alloc"), c"init")) }
+pub fn alloc(class: std.ffi.CStr) -> u64 needs { Mac } { msg(cls(class), c"alloc") }
+/// `[[class alloc] initWithFrame:r]`.
+pub fn view_new(class: std.ffi.CStr, r: Rect) -> u64 needs { Mac } {
+    Mac.autorelease(Mac.r1(alloc(class), sel(c"initWithFrame:"), r))
+}
+
+/// A constant string.
+pub fn lit(s: std.ffi.CStr) -> u64 needs { Mac } { msg1(cls(c"NSString"), c"stringWithUTF8String:", s.as_ptr()) }
+pub fn ns(s: str) -> u64 needs { Mac } {
+    let b = std.bytes.of_str(s)
+    let made = Mac.bytes(alloc(c"NSString"), sel(c"initWithBytes:length:encoding:"), b.view_of(), b.len(), 4)
+    Mac.autorelease(made)
+}
+/// An `NSString` as Blood text; `nil` is empty.
+pub fn text_of(o: u64) -> str needs { Mac } {
+    if o == 0 { return "" }
+    let p = msg(o, c"UTF8String")
+    if p == 0 { return "" }
+    let n = Mac.strlen(p)
+    let out = Vec.filled<u8>(n, 0)
+    if n > 0 { let _ = Mac.peek_bytes(mut out.items.slice_mut(0, n), p, n) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+/// Reads an exported Cocoa constant such as `NSPasteboardTypePNG`.
+pub fn constant(name: std.ffi.CStr) -> u64 needs { Mac } {
+    let at = Mac.dlsym(-2, name)
+    if at == 0 { return 0 }
+    word_at(at)
+}
+pub fn word_at(p: u64) -> u64 needs { Mac } {
+    let w: [u64; 1] = [0]
+    let _ = Mac.peek(mut w, p, 8)
+    w[0]
+}
+
+pub fn array(xs: [u64]) -> u64 needs { Mac } { Mac.objects(cls(c"NSArray"), sel(c"arrayWithObjects:count:"), xs, xs.len()) }
+pub fn count(a: u64) -> u64 needs { Mac } { msg(a, c"count") }
+pub fn at(a: u64, i: u64) -> u64 needs { Mac } { msg1(a, c"objectAtIndex:", i) }
+pub fn first(a: u64) -> u64 needs { Mac } { msg(a, c"firstObject") }
+pub fn last(a: u64) -> u64 needs { Mac } { msg(a, c"lastObject") }
+pub fn dict() -> u64 needs { Mac } { msg(cls(c"NSMutableDictionary"), c"dictionary") }
+pub fn put(d: u64, key: u64, v: u64) needs { Mac } { if v != 0 { call2(d, c"setObject:forKey:", v, key) } }
+pub fn boxed(x: f64) -> u64 needs { Mac } { Mac.d1(cls(c"NSNumber"), sel(c"numberWithDouble:"), x) }
+pub fn boxed_int(x: u64) -> u64 needs { Mac } { msg1(cls(c"NSNumber"), c"numberWithLong:", x) }
+pub fn yes() -> u64 needs { Mac } { msg1(cls(c"NSNumber"), c"numberWithBool:", 1) }
+
+// ---- State on objects ----
+
+/// An object property, retained. Freed with `o`.
+pub fn set_prop(o: u64, key: std.ffi.CStr, v: u64) needs { Mac } { Mac.set_assoc(o, sel(key), v, 1) }
+/// A plain word: a number, a handle, or an object somebody else keeps alive.
+pub fn set_word(o: u64, key: std.ffi.CStr, v: u64) needs { Mac } { Mac.set_assoc(o, sel(key), v, 0) }
+pub fn set_real(o: u64, key: std.ffi.CStr, v: f64) needs { Mac } { set_word(o, key, v.to_bits()) }
+pub fn prop(o: u64, key: std.ffi.CStr) -> u64 needs { Mac } { Mac.get_assoc(o, sel(key)) }
+pub fn real(o: u64, key: std.ffi.CStr) -> f64 needs { Mac } { std.f64.from_bits(prop(o, key)) }
+
+/// App-wide state hangs off the `NSApplication` class, which is there before `NSApp` is.
+pub fn set_global(key: std.ffi.CStr, v: u64) needs { Mac } { Mac.set_assoc(cls(c"NSApplication"), sel(key), v, 769) }
+pub fn set_global_word(key: std.ffi.CStr, v: u64) needs { Mac } { set_word(cls(c"NSApplication"), key, v) }
+pub fn global(key: std.ffi.CStr) -> u64 needs { Mac } { prop(cls(c"NSApplication"), key) }
+pub fn app() -> u64 needs { Mac } { msg(cls(c"NSApplication"), c"sharedApplication") }
+
+/// The list stored under `key`, made on first use.
+pub fn global_list(key: std.ffi.CStr) -> u64 needs { Mac } {
+    let have = global(key)
+    if have != 0 { return have }
+    let made = new(c"NSMutableArray")
+    set_global(key, made)
+    made
+}
+
+// ---- Classes ----
+
+pub const VOID_OBJ: std.ffi.CStr = c"v@:@"
+pub const VOID: std.ffi.CStr = c"v@:"
+pub const BOOL: std.ffi.CStr = c"B@:"
+pub const DRAW: std.ffi.CStr = c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}"
+pub const COMMAND: std.ffi.CStr = c"B@:@@:"
+
+/// Starts a subclass, or answers 0 when it already exists.
+pub fn class_begin(name: std.ffi.CStr, sup: std.ffi.CStr) -> u64 needs { Mac } {
+    if cls(name) != 0 { return 0 }
+    Mac.alloc_class(cls(sup), name, 0)
+}
+pub fn method(c: u64, name: std.ffi.CStr, types: std.ffi.CStr, imp: u64) needs { Mac } {
+    let _ = Mac.add_method(c, sel(name), imp, types)
+}
+pub fn call_super(class: std.ffi.CStr, this: u64, cmd: u64) needs { Mac } {
+    let to: [u64; 2] = [this, Mac.superclass(cls(class))]
+    let _ = Mac.super0(to, cmd)
+}
+pub fn call_super1(class: std.ffi.CStr, this: u64, cmd: u64, a: u64) needs { Mac } {
+    let to: [u64; 2] = [this, Mac.superclass(cls(class))]
+    let _ = Mac.super1(to, cmd, a)
+}
+
+@c_fn("lc_yes")
+pub fn lc_yes(this: u64, cmd: u64) -> bool { true }
+
+// ---- Blocks ----
+
+/// Builds an autoreleased heap block that calls `invoke(block, ...)`. The block retains `context`,
+/// an object or `nil`, and gives it back in `lc_block_dispose`; read it with `captured`.
+pub fn block(invoke: u64, context: u64) -> u64 needs { Mac } {
+    let b = Mac.calloc(1, 72)
+    let kept = if context == 0 { 0 } else { Mac.retain(context) }
+    // isa; flags: copy/dispose helpers | needs free | one reference; invoke; descriptor; capture.
+    // The descriptor (reserved, size, copy, dispose) sits right behind the block.
+    let words: [u64; 9] = [
+        Mac.dlsym(-2, c"_NSConcreteMallocBlock"), 50331650, invoke, b + 40, kept,
+        0, 40, Mac.block_copy_cb().raw(), Mac.block_dispose_cb().raw(),
+    ]
+    let _ = Mac.poke(b, words, 72)
+    Mac.autorelease(b)
+}
+pub fn captured(b: u64) -> u64 needs { Mac } { word_at(b + 32) }
+
+@c_fn("lc_block_copy")
+pub fn lc_block_copy(dst: u64, src: u64) {}
+
+@c_fn("lc_block_dispose")
+pub fn lc_block_dispose(b: u64) {
+    provide { Mac } {
+        let kept = captured(b)
+        if kept != 0 { Mac.release(kept) }
+    }
+}
+
+pub fn main_queue() -> u64 needs { Mac } { Mac.dlsym(-2, c"_dispatch_main_q") }
+pub fn on_main(invoke: u64, context: u64) needs { Mac } { Mac.dispatch_async(main_queue(), block(invoke, context)) }
+pub fn on_main_after(seconds: f64, invoke: u64, context: u64) needs { Mac } {
+    Mac.dispatch_after(Mac.dispatch_time(0, (seconds * 1000000000.0).to_i64()), main_queue(), block(invoke, context))
+}
+pub fn on_main_thread() -> bool needs { Mac } { flag(cls(c"NSThread"), c"isMainThread") }

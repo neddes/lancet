@@ -1,0 +1,402 @@
+namespace lancet
+
+// Taking pictures through ScreenCaptureKit, and setting windows on the wallpaper.
+//
+// ScreenCaptureKit answers on its own threads. Each request carries a `job`: a bare `NSObject` whose
+// properties say what was asked for and what to do with the answer, which always lands on the main
+// thread.
+
+// ---- Screens ----
+
+pub fn screen_under_mouse() -> u64 needs { Mac } {
+    let mouse = size_of(cls(c"NSEvent"), c"mouseLocation")
+    let all = screens()
+    for i in 0..count(all) {
+        if rect_of(at(all, i), c"frame").has(mouse) { return at(all, i) }
+    }
+    let main = main_screen()
+    if main != 0 { main } else { first(all) }
+}
+pub fn display_id(screen: u64) -> u32 needs { Mac } {
+    let n = msg1(msg(screen, c"deviceDescription"), c"objectForKey:", lit(c"NSScreenNumber"))
+    if n == 0 { Mac.main_display() } else { msg(n, c"unsignedIntValue").to_u32() }
+}
+priv fn scale_of(screen: u64) -> f64 needs { Mac } { if screen == 0 { 2.0 } else { num(screen, c"backingScaleFactor") } }
+
+/// Global rects as values on an object.
+pub fn set_rect(o: u64, key: std.ffi.CStr, r: Rect) needs { Mac } {
+    set_prop(o, key, Mac.r1(cls(c"NSValue"), sel(c"valueWithRect:"), r))
+}
+pub fn rect_prop(o: u64, key: std.ffi.CStr) -> Rect needs { Mac } { rect_of(prop(o, key), c"rectValue") }
+
+// ---- Windows on a background ----
+
+/// 8-bit RGBA, premultiplied, big endian.
+pub const RGBA_BYTES: u32 = 16385
+
+/// Draws a `CGImage` into fresh `calloc` memory; free it with `Mac.free`.
+priv fn rgba_copy(cg: u64, w: u64, h: u64) -> u64 needs { Mac } {
+    let out = Mac.calloc(h, w * 4)
+    if out == 0 { return 0 }
+    let space = Mac.rgb_space()
+    let c = Mac.bitmap_context(out, w, h, 8, w * 4, space, RGBA_BYTES)
+    if c != 0 {
+        Mac.context_draw(c, rect(0.0, 0.0, w.to_f64(), h.to_f64()), cg)
+        Mac.context_release(c)
+    }
+    Mac.space_release(space)
+    out
+}
+
+priv fn wallpaper_cache() -> u64 needs { Mac } {
+    let have = global(c"lcWallpaper")
+    if have != 0 { return have }
+    let made = std.hot.box_new_shared(WallpaperCache {})
+    set_global_word(c"lcWallpaper", made)
+    made
+}
+
+/// Decodes the desktop picture once, at screen size, and keeps it until the file changes.
+priv fn cache_wallpaper(screen: u64) needs { Mac } {
+    let s = if screen != 0 { screen } else if main_screen() != 0 { main_screen() } else { first(screens()) }
+    let url = wallpaper_url(s)
+    let file = msg(url, c"path")
+    if file == 0 { return }
+    let info = msg2(msg(cls(c"NSFileManager"), c"defaultManager"), c"attributesOfItemAtPath:error:", file, 0)
+    let changed = num(msg1(info, c"objectForKey:", constant(c"NSFileModificationDate")), c"timeIntervalSince1970")
+    let key = std.bytes.of_str("${text_of(file)}:${round_i64(changed)}")
+    let cache = wallpaper_cache()
+    if Mac.core_wallpaper_matches(cache, key.view_of()) != 0 { return }
+
+    let source = Mac.source_from_url(url, 0)
+    if source == 0 { return }
+    let f = rect_of(s, c"frame")
+    let longest = if s == 0 { 3024.0 } else { std.f64.max(f.w, f.h) * std.f64.max(1.0, scale_of(s)) }
+    let how = dict()
+    put(how, constant(c"kCGImageSourceCreateThumbnailFromImageAlways"), yes())
+    put(how, constant(c"kCGImageSourceThumbnailMaxPixelSize"), boxed_int(std.f64.ceil(longest).to_u64()))
+    put(how, constant(c"kCGImageSourceCreateThumbnailWithTransform"), yes())
+    put(how, constant(c"kCGImageSourceShouldCacheImmediately"), yes())
+    let cg = Mac.source_thumbnail(source, 0, how)
+    Mac.cf_release(source)
+    if cg == 0 { return }
+    let w = Mac.image_width(cg)
+    let h = Mac.image_height(cg)
+    let raw = if w > 0 && h > 0 { rgba_copy(cg, w, h) } else { 0 }
+    if raw != 0 {
+        let _ = Mac.core_wallpaper_set(cache, key.view_of(), w.to_u32(), h.to_u32(), raw, w * h * 4)
+        Mac.free(raw)
+    }
+    Mac.image_release(cg)
+}
+
+/// Whether a window is set on something, rather than left as it is.
+pub fn wants_background(mode: str) -> bool { mode == "wallpaper" || mode == "solid" }
+
+/// Sets a captured window on the wallpaper or a colour, with a shadow, as the settings ask.
+pub fn compose_window(cg: u64, scale: f64, screen: u64) -> u64 needs { Mac } {
+    if cg == 0 { return 0 }
+    let s = cfg()
+    let k = std.f64.max(1.0, scale)
+    let w = Mac.image_width(cg)
+    let h = Mac.image_height(cg)
+    if w == 0 || h == 0 { return 0 }
+    if !wants_background(s.window_bg) { return image_from_cg(cg, k) }
+
+    let pad_x = px(std.f64.clamp(w.to_f64() / k * 0.048, 42.0, 76.0), k)
+    let pad_y = px(std.f64.clamp(h.to_f64() / k * 0.052, 38.0, 68.0), k)
+    let out_w = w + pad_x * 2
+    let out_h = h + pad_y * 2
+    let size = pt(out_w.to_f64() / k, out_h.to_f64() / k)
+    let win = rgba_copy(cg, w, h)
+    if win == 0 { return image_from_cg(cg, k) }
+
+    let solid = s.window_bg == "solid"
+    if !solid { cache_wallpaper(screen) }
+    let c = solid_color(s)
+    let rep = bitmap(out_w, out_h, size)
+    let ok = Mac.core_wallpaper_compose(
+        wallpaper_cache(), if solid { 1 } else { 0 }, channel(c.r), channel(c.g), channel(c.b),
+        win, w * h * 4, w.to_u32(), h.to_u32(), pad_x.to_u32(), pad_y.to_u32(), px(12.0, k).to_u32(),
+        pixels_of(rep).at, out_w * out_h * 4,
+    )
+    Mac.free(win)
+    if ok == 0 { image_from_cg(cg, k) } else { image_of(rep, size) }
+}
+
+// ---- Asking ScreenCaptureKit ----
+
+pub fn shareable(all: bool, done: u64) needs { Mac } {
+    call3(
+        cls(c"SCShareableContent"), c"getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:",
+        if all { 0 } else { 1 }, 1, done,
+    )
+}
+pub fn stream_config(w: f64, h: f64, scale: f64) -> u64 needs { Mac } {
+    let c = new(c"SCStreamConfiguration")
+    call1(c, c"setWidth:", round_i64(w * scale).to_u64())
+    call1(c, c"setHeight:", round_i64(h * scale).to_u64())
+    call1(c, c"setShowsCursor:", 0)
+    c
+}
+pub fn window_filter(window: u64) -> u64 needs { Mac } {
+    Mac.autorelease(msg1(alloc(c"SCContentFilter"), c"initWithDesktopIndependentWindow:", window))
+}
+pub fn display_filter(display: u64, without: u64) -> u64 needs { Mac } {
+    Mac.autorelease(msg2(alloc(c"SCContentFilter"), c"initWithDisplay:excludingWindows:", display, without))
+}
+pub fn shoot(filter: u64, config: u64, done: u64) needs { Mac } {
+    call3(cls(c"SCScreenshotManager"), c"captureImageWithFilter:configuration:completionHandler:", filter, config, done)
+}
+pub fn owner_pid(window: u64) -> i32 needs { Mac } { Mac.i0(msg(window, c"owningApplication"), sel(c"processID")) }
+/// An ordinary window on screen, at least `least` points either way.
+pub fn is_normal_window(w: u64, least: f64) -> bool needs { Mac } {
+    let f = rect_of(w, c"frame")
+    msg(w, c"windowLayer") == 0 && flag(w, c"isOnScreen") && f.w >= least && f.h >= least
+}
+/// Lancet's own windows, which never belong in a picture of the screen.
+pub fn own_windows(content: u64) -> u64 needs { Mac } {
+    let mine = new(c"NSMutableArray")
+    let all = msg(content, c"windows")
+    let me = Mac.getpid()
+    for i in 0..count(all) { if owner_pid(at(all, i)) == me { call1(mine, c"addObject:", at(all, i)) } }
+    mine
+}
+
+priv fn report(error: u64) needs { Mac } { if error != 0 { on_main(Mac.capture_failed_cb().raw(), error) } }
+@c_fn("lc_capture_failed")
+pub fn lc_capture_failed(b: u64) {
+    provide { Mac } {
+        let e = captured(b)
+        let denied = flag1(msg(e, c"domain"), c"isEqualToString:", constant(c"SCStreamErrorDomain")) && msg(e, c"code").to_i64() == -3801
+        if !denied {
+            notify("Capture Failed")
+            return
+        }
+        notify("Screen Recording Permission Needed")
+        open_url(c"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+    }
+}
+pub fn open_url(address: std.ffi.CStr) needs { Mac } {
+    let url = msg1(cls(c"NSURL"), c"URLWithString:", lit(address))
+    call1(msg(cls(c"NSWorkspace"), c"sharedWorkspace"), c"openURL:", url)
+}
+
+// ---- One screen ----
+
+/// What happens with the picture of a whole screen.
+@derive(Copy, Eq)
+pub enum Next { Deliver, RepeatArea, PickArea, ScrollStep }
+priv const NEXTS: [Next; 4] = [.Deliver, .RepeatArea, .PickArea, .ScrollStep]
+priv fn Next.word(n: Next) -> u64 {
+    match n { .Deliver => 0, .RepeatArea => 1, .PickArea => 2, .ScrollStep => 3 }
+}
+
+/// Photographs `screen` without Lancet's own windows, then goes on with `next`.
+pub fn shoot_screen(screen: u64, next: Next, job: u64) needs { Mac } {
+    set_prop(job, c"lcScreen", screen)
+    set_word(job, c"lcNext", next.word())
+    set_word(job, c"lcDisplay", display_id(screen).to_u64())
+    set_real(job, c"lcScale", scale_of(screen))
+    shareable(true, block(Mac.screen_content_cb().raw(), job))
+}
+@c_fn("lc_screen_content")
+pub fn lc_screen_content(b: u64, content: u64, error: u64) {
+    provide { Mac } {
+        let job = captured(b)
+        if error != 0 || content == 0 {
+            report(error)
+            call_off(job)
+            return
+        }
+        let all = msg(content, c"displays")
+        let want = prop(job, c"lcDisplay").to_u32()
+        let d = first(all)
+        for i in 0..count(all) { if msg(at(all, i), c"displayID").to_u32() == want { d = at(all, i) } }
+        if d == 0 {
+            call_off(job)
+            return
+        }
+        let c = stream_config(msg(d, c"width").to_f64(), msg(d, c"height").to_f64(), real(job, c"lcScale"))
+        call1(c, c"setScalesToFit:", 0)
+        shoot(display_filter(d, own_windows(content)), c, block(Mac.screen_image_cb().raw(), job))
+    }
+}
+@c_fn("lc_screen_image")
+pub fn lc_screen_image(b: u64, cg: u64, error: u64) {
+    provide { Mac } {
+        let job = captured(b)
+        if error != 0 || cg == 0 {
+            report(error)
+            call_off(job)
+            return
+        }
+        set_prop(job, c"lcShot", cg)
+        on_main(Mac.screen_done_cb().raw(), job)
+    }
+}
+@c_fn("lc_screen_done")
+pub fn lc_screen_done(b: u64) {
+    provide { Mac } {
+        let job = captured(b)
+        let cg = Mac.autorelease(Mac.retain(prop(job, c"lcShot")))
+        set_prop(job, c"lcShot", 0)
+        let scale = real(job, c"lcScale")
+        let screen = prop(job, c"lcScreen")
+        for n in NEXTS {
+            if n.word() != prop(job, c"lcNext") { continue }
+            match n {
+                .Deliver => captured_image(
+                    if wants_background(cfg().window_bg) { compose_window(cg, scale, screen) } else { image_from_cg(cg, scale) },
+                    scale, false,
+                )
+                .RepeatArea => {
+                    let crop = crop_screen(cg, screen, rect_prop(global(c"lcLastArea"), c"lcRect"), scale)
+                    captured_image(image_from_cg(crop, scale), scale, true)
+                    if crop != 0 { Mac.image_release(crop) }
+                }
+                .PickArea => open_overlay(job, cg)
+                .ScrollStep => scroll_step(job, cg, scale)
+            }
+        }
+    }
+}
+/// The part of a screen picture under a global rect. The caller releases it.
+pub fn crop_screen(cg: u64, screen: u64, area: Rect, scale: f64) -> u64 needs { Mac } {
+    let f = rect_of(screen, c"frame")
+    let r = area.offset(-f.x, -f.y)
+    Mac.image_crop(cg, rect(
+        std.f64.round(r.x * scale),
+        std.f64.round((f.h - r.max_y()) * scale),
+        std.f64.round(r.w * scale),
+        std.f64.round(r.h * scale),
+    ))
+}
+
+// ---- One window ----
+
+/// Photographs `window` and hands the finished picture to `goal`.
+pub fn shoot_window(window: u64, screen: u64, goal: Goal, target: u64) needs { Mac } {
+    let job = new(c"NSObject")
+    let scale = scale_of(screen)
+    set_prop(job, c"lcScreen", screen)
+    set_real(job, c"lcScale", scale)
+    set_goal(job, goal, target)
+    let f = rect_of(window, c"frame")
+    let c = stream_config(f.w, f.h, scale)
+    call1(c, c"setIgnoreShadowsSingleWindow:", if cfg().window_bg == "transparent" { 0 } else { 1 })
+    shoot(window_filter(window), c, block(Mac.window_image_cb().raw(), job))
+}
+@c_fn("lc_window_image")
+pub fn lc_window_image(b: u64, cg: u64, error: u64) {
+    provide { Mac } {
+        let job = captured(b)
+        if error != 0 || cg == 0 {
+            report(error)
+            call_off(job)
+            return
+        }
+        set_prop(job, c"lcShot", cg)
+        on_main(Mac.window_done_cb().raw(), job)
+    }
+}
+@c_fn("lc_window_done")
+pub fn lc_window_done(b: u64) {
+    provide { Mac } {
+        let job = captured(b)
+        let scale = real(job, c"lcScale")
+        let img = compose_window(prop(job, c"lcShot"), scale, prop(job, c"lcScreen"))
+        goal_of(job).deliver(prop(job, c"lcTarget"), img, scale, false)
+    }
+}
+
+// ---- Where a picked area or window goes ----
+
+@derive(Copy, Eq)
+pub enum Goal { Editor, Overlay, Text, Scroll, Caller }
+priv const GOALS: [Goal; 5] = [.Editor, .Overlay, .Text, .Scroll, .Caller]
+priv fn Goal.word(g: Goal) -> u64 {
+    match g { .Editor => 0, .Overlay => 1, .Text => 2, .Scroll => 3, .Caller => 4 }
+}
+pub fn set_goal(job: u64, g: Goal, target: u64) needs { Mac } {
+    set_word(job, c"lcGoal", g.word())
+    set_prop(job, c"lcTarget", target)
+}
+pub fn goal_of(job: u64) -> Goal needs { Mac } {
+    for g in GOALS { if g.word() == prop(job, c"lcGoal") { return g } }
+    .Editor
+}
+pub fn Goal.deliver(g: Goal, target: u64, img: u64, scale: f64, area: bool) needs { Mac } {
+    match g {
+        .Editor => captured_image(img, scale, area)
+        .Overlay => add_overlay(target, img)
+        .Text => read_text_in(img)
+        .Scroll => {}
+        .Caller => {
+            set_prop(target, c"lcImage", img)
+            set_real(target, c"lcScale", scale)
+            let _ = Mac.semaphore_signal(prop(target, c"lcSignal"))
+        }
+    }
+}
+/// Nothing was taken. Only a waiting command line needs to hear about it.
+pub fn call_off(job: u64) needs { Mac } {
+    if goal_of(job) == .Caller { let _ = Mac.semaphore_signal(prop(prop(job, c"lcTarget"), c"lcSignal")) }
+}
+
+// ---- The captures themselves ----
+
+pub fn capture_fullscreen() needs { Mac } { shoot_screen(screen_under_mouse(), .Deliver, new(c"NSObject")) }
+pub fn capture_area() needs { Mac } { pick(false, .Editor, 0) }
+pub fn capture_any_window() needs { Mac } { pick(true, .Editor, 0) }
+pub fn capture_scrolling() needs { Mac } { pick(false, .Scroll, 0) }
+pub fn capture_text() needs { Mac } { pick(false, .Text, 0) }
+
+pub fn capture_repeat_area() needs { Mac } {
+    let again = global(c"lcLastArea")
+    if again == 0 {
+        capture_area()
+        return
+    }
+    let want = prop(again, c"lcDisplay").to_u32()
+    let screen = main_screen()
+    let all = screens()
+    for i in 0..count(all) { if display_id(at(all, i)) == want { screen = at(all, i) } }
+    shoot_screen(screen, .RepeatArea, new(c"NSObject"))
+}
+
+pub fn capture_active_window() needs { Mac } {
+    let front = msg(msg(cls(c"NSWorkspace"), c"sharedWorkspace"), c"frontmostApplication")
+    let pid = if front == 0 { -1 } else { Mac.i0(front, sel(c"processIdentifier")) }
+    let job = new(c"NSObject")
+    set_word(job, c"lcPid", if pid == Mac.getpid() || pid < 0 { 0 } else { pid.to_u64() })
+    shareable(false, block(Mac.active_window_cb().raw(), job))
+}
+@c_fn("lc_active_window")
+pub fn lc_active_window(b: u64, content: u64, error: u64) {
+    provide { Mac } {
+        if error != 0 || content == 0 {
+            report(error)
+            return
+        }
+        let want = prop(captured(b), c"lcPid").to_i32()
+        let me = Mac.getpid()
+        let best = 0
+        let all = msg(content, c"windows")
+        for i in 0..count(all) {
+            let w = at(all, i)
+            let owner = owner_pid(w)
+            if owner == me || !is_normal_window(w, 60.0) { continue }
+            if want > 0 && owner == want {
+                best = w
+                break
+            }
+            if best == 0 { best = w }
+        }
+        if best == 0 {
+            notify("No Active Window")
+            return
+        }
+        shoot_window(best, screen_under_mouse(), .Editor, 0)
+    }
+}

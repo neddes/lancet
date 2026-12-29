@@ -1,0 +1,202 @@
+namespace lancet
+
+// Scrolling capture: photograph, scroll, find the overlap, append, until the page stops moving.
+
+/// The rows gathered so far, and the last frame to match against. Data objects are `NSData`.
+@derive(Copy)
+pub struct Reel {
+    pub w: u64 = 0
+    pub last_h: u64 = 0
+    pub total: u64 = 0
+    pub stalls: u64 = 0
+    /// Owned by the session object under `lcAll` and `lcFrame`.
+    pub all: u64 = 0
+    pub frame: u64 = 0
+}
+
+/// Pixels of a `CGImage` as `NSData`, or 0 when it is empty.
+priv fn rgba_data(cg: u64) -> u64 needs { Mac } {
+    if cg == 0 { return 0 }
+    let w = Mac.image_width(cg)
+    let h = Mac.image_height(cg)
+    if w == 0 || h == 0 { return 0 }
+    let out = msg1(cls(c"NSMutableData"), c"dataWithLength:", w * h * 4)
+    let space = Mac.rgb_space()
+    let c = Mac.bitmap_context(msg(out, c"mutableBytes"), w, h, 8, w * 4, space, RGBA_BYTES)
+    Mac.context_draw(c, rect(0.0, 0.0, w.to_f64(), h.to_f64()), cg)
+    Mac.context_release(c)
+    Mac.space_release(space)
+    out
+}
+
+/// Adds the part of `cg` that wasn't in the previous frame, up to `most` rows in all.
+/// Answers false when there are no pixels. The caller keeps `all` and `frame` alive.
+pub fn Reel.add(mut r: Reel, cg: u64, most: u64) -> bool needs { Mac } {
+    let data = rgba_data(cg)
+    if data == 0 { return false }
+    let w = Mac.image_width(cg)
+    let h = Mac.image_height(cg)
+    if r.frame == 0 {
+        r.w = w
+        r.last_h = h
+        r.total = h
+        r.all = msg1(cls(c"NSMutableData"), c"dataWithData:", data)
+        r.frame = data
+        return true
+    }
+    if w != r.w { return true }
+    let seen = Mac.core_overlap(
+        msg(r.frame, c"bytes"), msg(r.frame, c"length"), msg(data, c"bytes"), msg(data, c"length"),
+        w.to_u32(), r.last_h.to_u32(), h.to_u32(),
+    ).to_u64()
+    if seen + 2 >= h {
+        r.stalls += 1
+        return true
+    }
+    r.stalls = 0
+    let room = if most > r.total { most - r.total } else { 0 }
+    let rows = std.num.min(h - seen, room)
+    if rows > 0 {
+        call2(r.all, c"appendBytes:length:", msg(data, c"bytes") + (h - rows) * w * 4, rows * w * 4)
+        r.total += rows
+    }
+    r.frame = data
+    r.last_h = h
+    true
+}
+
+/// The stitched picture, or 0 when nothing was gathered.
+pub fn Reel.image(r: Reel, scale: f64) -> u64 needs { Mac } {
+    if r.w == 0 || r.total == 0 || msg(r.all, c"length") < r.w * r.total * 4 { return 0 }
+    let space = Mac.rgb_space()
+    let from = Mac.provider_from_data(r.all)
+    let cg = Mac.image_create(r.w, r.total, 8, 32, r.w * 4, space, RGBA_BYTES, from, 0, false, 0)
+    let img = image_from_cg(cg, scale)
+    if cg != 0 { Mac.image_release(cg) }
+    Mac.provider_release(from)
+    Mac.space_release(space)
+    img
+}
+
+/// Scrolls down by `points` with the mouse at `p`, counted from the top left of the first screen.
+pub fn scroll_at(p: Pt, points: f64) needs { Mac } {
+    let move_there = Mac.mouse_event(0, 5, p, 0)
+    if move_there != 0 {
+        Mac.event_post(0, move_there)
+        Mac.cf_release(move_there)
+    }
+    let wheel = Mac.wheel_event(0, 0, 1, -points.to_i32(), 0, 0)
+    if wheel != 0 {
+        Mac.event_at(wheel, p)
+        Mac.event_post(0, wheel)
+        Mac.cf_release(wheel)
+    }
+}
+
+// ---- The interactive session ----
+
+priv fn save_reel(s: u64, r: Reel) needs { Mac } {
+    set_prop(s, c"lcAll", r.all)
+    set_prop(s, c"lcFrame", r.frame)
+    set_word(s, c"lcWide", r.w)
+    set_word(s, c"lcLastHigh", r.last_h)
+    set_word(s, c"lcTotal", r.total)
+    set_word(s, c"lcStalls", r.stalls)
+}
+priv fn load_reel(s: u64) -> Reel needs { Mac } {
+    Reel {
+        w: prop(s, c"lcWide")
+        last_h: prop(s, c"lcLastHigh")
+        total: prop(s, c"lcTotal")
+        stalls: prop(s, c"lcStalls")
+        all: prop(s, c"lcAll")
+        frame: prop(s, c"lcFrame")
+    }
+}
+
+pub fn start_scrolling(area: Rect, scale: f64) needs { Mac } {
+    let screen = screen_under_mouse()
+    let s = new(c"LancetScroll")
+    set_rect(s, c"lcRect", area)
+    set_real(s, c"lcZoom", scale)
+    set_prop(s, c"lcScreen", screen)
+    set_global(c"lcScrolling", s)
+
+    let top = rect_of(screen, c"visibleFrame").max_y()
+    let y = area.max_y() + 12.0
+    let p = window_new(c"NSPanel", rect(area.mid_x() - 185.0, if y + 42.0 > top { top - 54.0 } else { y }, 370.0, 42.0), 128)
+    float_window(p, 29)
+    let glass = view_new(c"NSVisualEffectView", rect(0.0, 0.0, 370.0, 42.0))
+    call1(glass, c"setMaterial:", 13)
+    call1(glass, c"setState:", 1)
+    round_layer(glass, 12.0)
+    call1(layer(glass), c"setMasksToBounds:", 1)
+    call1(p, c"setContentView:", glass)
+    let l = label(glass, lit(c"Scrolling… Esc or Stop to finish"), rect(14.0, 12.0, 275.0, 18.0), font(12.5, MEDIUM), 0)
+    set_prop(s, c"lcLabel", l)
+    let _ = push_button(glass, c"Stop", rect(298.0, 7.0, 60.0, 28.0), s, c"stopClicked:")
+    set_prop(s, c"lcPanel", p)
+    call(p, c"orderFrontRegardless")
+    set_prop(s, c"lcMonitor", msg2(
+        cls(c"NSEvent"), c"addGlobalMonitorForEventsMatchingMask:handler:", 1024, block(Mac.scroll_key_cb().raw(), s),
+    ))
+    on_main_after(0.18, Mac.scroll_tick_cb().raw(), s)
+}
+
+@c_fn("lc_scroll_key")
+pub fn lc_scroll_key(b: u64, event: u64) {
+    provide { Mac } { if key_code(event) == KEY_ESC { finish_scrolling(captured(b)) } }
+}
+@c_fn("lc_scroll_stop")
+pub fn lc_scroll_stop(this: u64, cmd: u64, sender: u64) {
+    provide { Mac } { finish_scrolling(this) }
+}
+@c_fn("lc_scroll_tick")
+pub fn lc_scroll_tick(b: u64) {
+    provide { Mac } {
+        let s = captured(b)
+        if prop(s, c"lcStopped") == 0 { shoot_screen(prop(s, c"lcScreen"), .ScrollStep, s) }
+    }
+}
+
+/// One frame arrived: stitch it, then scroll on or stop.
+pub fn scroll_step(s: u64, cg: u64, scale: f64) needs { Mac } {
+    if prop(s, c"lcStopped") != 0 { return }
+    let set = cfg()
+    let zoom = real(s, c"lcZoom")
+    let most = (set.scroll_max_height.to_f64() * zoom).to_u64()
+    let area = rect_prop(s, c"lcRect")
+    let crop = crop_screen(cg, prop(s, c"lcScreen"), area, scale)
+    let r = load_reel(s)
+    let ok = r.add(crop, most)
+    if crop != 0 { Mac.image_release(crop) }
+    save_reel(s, r)
+    if !ok {
+        finish_scrolling(s)
+        return
+    }
+    let points = (r.total.to_f64() / std.f64.max(1.0, zoom)).to_u64()
+    set_text(prop(s, c"lcLabel"), "Scrolling  •  $points px  •  Esc or Stop to finish")
+    if r.stalls >= 2 || r.total >= most {
+        finish_scrolling(s)
+        return
+    }
+    let main = first(screens())
+    let high = if main == 0 { 900.0 } else { rect_of(main, c"frame").h }
+    scroll_at(pt(area.mid_x(), high - area.mid_y()), std.f64.clamp(area.h * 0.45, 120.0, 420.0))
+    on_main_after(0.55 - set.scroll_speed.to_f64() / 100.0 * 0.35, Mac.scroll_tick_cb().raw(), s)
+}
+
+priv fn finish_scrolling(s: u64) needs { Mac } {
+    if prop(s, c"lcStopped") != 0 { return }
+    let _ = Mac.autorelease(Mac.retain(s))
+    set_word(s, c"lcStopped", 1)
+    call1(cls(c"NSEvent"), c"removeMonitor:", prop(s, c"lcMonitor"))
+    set_prop(s, c"lcMonitor", 0)
+    hide(prop(s, c"lcPanel"))
+    set_prop(s, c"lcPanel", 0)
+    let zoom = real(s, c"lcZoom")
+    let img = load_reel(s).image(zoom)
+    set_global(c"lcScrolling", 0)
+    captured_image(img, zoom, false)
+}
