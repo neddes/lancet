@@ -163,13 +163,16 @@ pub fn own_windows(content: u64) -> u64 needs { Mac } {
     mine
 }
 
+pub fn is_screen_capture_denied(error: u64) -> bool needs { Mac } {
+    error != 0 && flag1(msg(error, c"domain"), c"isEqualToString:", constant(c"SCStreamErrorDomain")) && msg(error, c"code").to_i64() == -3801
+}
+
 priv fn report(error: u64) needs { Mac } { if error != 0 { on_main(Mac.capture_failed_cb().raw(), error) } }
 @c_fn("lc_capture_failed")
 pub fn lc_capture_failed(b: u64) {
     provide { Mac } {
         let e = captured(b)
-        let denied = flag1(msg(e, c"domain"), c"isEqualToString:", constant(c"SCStreamErrorDomain")) && msg(e, c"code").to_i64() == -3801
-        if !denied {
+        if !is_screen_capture_denied(e) {
             notify("Capture Failed")
             return
         }
@@ -192,6 +195,29 @@ priv fn Next.word(n: Next) -> u64 {
     match n { .Deliver => 0, .RepeatArea => 1, .PickArea => 2, .ScrollStep => 3 }
 }
 
+priv fn shoot_from_content(content: u64, job: u64) needs { Mac } {
+    let all = msg(content, c"displays")
+    let want = prop(job, c"lcDisplay").to_u32()
+    let d = first(all)
+    for i in 0..count(all) { if msg(at(all, i), c"displayID").to_u32() == want { d = at(all, i) } }
+    if d == 0 {
+        call_off(job)
+        return
+    }
+    let c = stream_config(msg(d, c"width").to_f64(), msg(d, c"height").to_f64(), real(job, c"lcScale"))
+    call1(c, c"setScalesToFit:", 0)
+    shoot(display_filter(d, own_windows(content)), c, block(Mac.screen_image_cb().raw(), job))
+}
+
+/// Photographs `screen` using already-fetched shareable `content`, then goes on with `next`.
+pub fn shoot_screen_with(screen: u64, content: u64, next: Next, job: u64) needs { Mac } {
+    set_prop(job, c"lcScreen", screen)
+    set_word(job, c"lcNext", next.word())
+    set_word(job, c"lcDisplay", display_id(screen).to_u64())
+    set_real(job, c"lcScale", scale_of(screen))
+    shoot_from_content(content, job)
+}
+
 /// Photographs `screen` without Lancet's own windows, then goes on with `next`.
 pub fn shoot_screen(screen: u64, next: Next, job: u64) needs { Mac } {
     set_prop(job, c"lcScreen", screen)
@@ -209,17 +235,7 @@ pub fn lc_screen_content(b: u64, content: u64, error: u64) {
             call_off(job)
             return
         }
-        let all = msg(content, c"displays")
-        let want = prop(job, c"lcDisplay").to_u32()
-        let d = first(all)
-        for i in 0..count(all) { if msg(at(all, i), c"displayID").to_u32() == want { d = at(all, i) } }
-        if d == 0 {
-            call_off(job)
-            return
-        }
-        let c = stream_config(msg(d, c"width").to_f64(), msg(d, c"height").to_f64(), real(job, c"lcScale"))
-        call1(c, c"setScalesToFit:", 0)
-        shoot(display_filter(d, own_windows(content)), c, block(Mac.screen_image_cb().raw(), job))
+        shoot_from_content(content, job)
     }
 }
 @c_fn("lc_screen_image")

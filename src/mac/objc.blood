@@ -140,6 +140,7 @@ pub extern service Mac {
 
     fn cf_release(o: u64) = "CFRelease"
     fn session() -> u64 = "CGSessionCopyCurrentDictionary"
+    fn can_capture_screen() -> bool = "CGPreflightScreenCaptureAccess"
     fn image_width(i: u64) -> u64 = "CGImageGetWidth"
     fn image_height(i: u64) -> u64 = "CGImageGetHeight"
     fn image_retain(i: u64) -> u64 = "CGImageRetain"

@@ -60,6 +60,9 @@ pub fn lc_answer(b: u64, got: u64, error: u64) {
 priv struct Answer { pub got: u64, pub error: u64 }
 priv fn Answer.why(a: Answer, otherwise: str) -> str needs { Mac } {
     let t = text_of(msg(a.error, c"localizedDescription"))
+    if is_screen_capture_denied(a.error) {
+        return if t.is_empty() { "Screen Recording permission needed" } else { "Screen Recording permission needed ($t)" }
+    }
     if t.is_empty() { otherwise.clone() } else { t }
 }
 priv fn answer_of(w: u64) -> Answer needs { Mac } { Answer { got: prop(w, c"lcGot"), error: prop(w, c"lcError") } }
@@ -89,7 +92,7 @@ priv fn take_screen(scale: f64) -> Answer needs { Mac } {
     let content = on_screen()
     let d = first(msg(content.got, c"displays"))
     let shot = if d == 0 { Answer { got: 0, error: content.error } } else { take_display(d, array([]), scale) }
-    if shot.got != 0 { return shot }
+    if shot.got != 0 || is_screen_capture_denied(shot.error) { return shot }
     let tmp = std.path.join(text_of(Mac.temp_dir()), "lancet-${Mac.random()}.png")
     let t = new(c"NSTask")
     call1(t, c"setExecutableURL:", msg1(cls(c"NSURL"), c"fileURLWithPath:", lit(c"/usr/sbin/screencapture")))
@@ -453,6 +456,11 @@ pub fn lc_show_prefs(b: u64) {
     provide { Mac } { show_prefs(msg(captured(b), c"longValue")) }
 }
 
+priv fn needs_screen_capture(req: CliRequest) -> bool {
+    let c = req.cmd
+    c == "windows" || c == "window" || c == "fullscreen" || c == "area" || c == "scrolling" || c == "ocr" && req.target_path.is_empty()
+}
+
 /// Answers one request from the socket, off the main thread.
 pub fn answer_request(raw: [u8]) -> (u8, Vec<u8>) needs { Mac } {
     let pool = Mac.pool_push()
@@ -460,6 +468,13 @@ pub fn answer_request(raw: [u8]) -> (u8, Vec<u8>) needs { Mac } {
         Mac.pool_pop(pool)
         return (1, std.bytes.of_str("lancet: invalid ipc request\n"))
     } }
+    // Don't pop a Screen Recording prompt from the daemon during CLI IPC if the
+    // daemon isn't authorized yet; let the CLI fall back to its caller's TCC.
+    if needs_screen_capture(req) && !Mac.can_capture_screen() {
+        let msg = complaint("Screen Recording permission needed", req.json_out)
+        Mac.pool_pop(pool)
+        return (1, std.bytes.of_str(msg))
+    }
     let r = run_request(req)
     match r.show {
         .Nothing => {}

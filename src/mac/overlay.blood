@@ -38,7 +38,7 @@ pub fn lc_pick_content(b: u64, content: u64, error: u64) {
             if owner_pid(w) != me && is_normal_window(w, 40.0) { call1(list, c"addObject:", w) }
         }
         set_prop(job, c"lcList", list)
-        shoot_screen(prop(job, c"lcScreen"), .PickArea, job)
+        shoot_screen_with(prop(job, c"lcScreen"), content, .PickArea, job)
     }
 }
 

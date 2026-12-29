@@ -46,6 +46,14 @@ echo "==> Building Lancet native macOS binary ($RELEASE_FLAGS)..."
 blood --db "$DB" build lancet.main $RELEASE_FLAGS -o "$STAGE_BIN"
 
 APP="$ROOT/build/Lancet.app"
+TARGET_APP="$APP"
+if [ "$INSTALL_APP" = "1" ]; then
+  TARGET_APP="/Applications/Lancet.app"
+fi
+OLD_REQ=""
+if [ -d "$TARGET_APP" ]; then
+  OLD_REQ="$(codesign -dr - "$TARGET_APP" 2>/dev/null | grep '^designated =>' || true)"
+fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mv -f "$STAGE_BIN" "$APP/Contents/MacOS/lancet"
@@ -76,12 +84,18 @@ PLIST
 
 plutil -lint -s "$APP/Contents/Info.plist"
 # A stable identity keeps the Screen Recording permission across rebuilds.
-# Set LANCET_SIGN_ID, or put the identity in .signing-identity (gitignored).
-SIGN_ID="${LANCET_SIGN_ID:-$(cat "$ROOT/.signing-identity" 2>/dev/null || true)}"
-codesign --force --deep --sign "${SIGN_ID:--}" "$APP"
-mkdir -p "$HOME/bin"
-ln -sfn "$APP/Contents/MacOS/lancet" "$HOME/bin/lancet"
-echo "==> Built $APP (CLI linked at $HOME/bin/lancet)"
+# Order: LANCET_SIGN_ID env, .signing-identity (gitignored), first valid Apple
+# Development / Developer ID cert in keychain, or ad-hoc (-) as a last resort.
+SIGN_ID="${LANCET_SIGN_ID:-$(cat "$ROOT/.signing-identity" 2>/dev/null | tr -d '[:space:]' || true)}"
+if [ -z "$SIGN_ID" ]; then
+  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:|Developer ID Application:/ { print $2; exit }' || true)"
+fi
+if [ -z "$SIGN_ID" ]; then
+  SIGN_ID="-"
+  echo "==> Warning: ad-hoc signing (Screen Recording permission will reset on rebuild; set .signing-identity)" >&2
+fi
+codesign --force --deep --sign "$SIGN_ID" "$APP"
+NEW_REQ="$(codesign -dr - "$APP" 2>/dev/null | grep '^designated =>' || true)"
 
 if [ "$INSTALL_APP" = "1" ]; then
   rm -rf "/Applications/Lancet.app"
@@ -89,8 +103,17 @@ if [ "$INSTALL_APP" = "1" ]; then
   echo "==> Installed to /Applications/Lancet.app"
 fi
 
+mkdir -p "$HOME/bin"
+ln -sfn "$TARGET_APP/Contents/MacOS/lancet" "$HOME/bin/lancet"
+echo "==> Built $APP (CLI linked at $HOME/bin/lancet)"
+
+if [ -n "$OLD_REQ" ] && [ -n "$NEW_REQ" ] && [ "$OLD_REQ" != "$NEW_REQ" ]; then
+  echo "==> Signing requirement changed; resetting stale Screen Recording TCC entry..."
+  tccutil reset ScreenCapture com.neddes.lancet >/dev/null 2>&1 || true
+fi
+
 if [ "$RUN_APP" = "1" ]; then
   pkill -x lancet 2>/dev/null || true
-  open "$APP"
-  echo "==> Launched Lancet.app"
+  open "$TARGET_APP"
+  echo "==> Launched $TARGET_APP"
 fi
