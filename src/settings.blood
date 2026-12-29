@@ -1,0 +1,171 @@
+namespace lancet
+
+@derive(std.Json, Copy, Eq)
+pub struct HotkeyBinding {
+    pub key_code: i32 = -1
+    pub modifiers: u32 = 0
+}
+
+@derive(std.Json, Copy)
+pub struct HotkeySettings {
+    // Shift+Cmd+1 (kVK_ANSI_1 = 18), cmdKey=256, shiftKey=512 -> 768
+    pub fullscreen: HotkeyBinding = HotkeyBinding { key_code: 18, modifiers: 768 }
+    // Shift+Cmd+2 (kVK_ANSI_2 = 19)
+    pub area: HotkeyBinding = HotkeyBinding { key_code: 19, modifiers: 768 }
+    // Unassigned by default
+    pub repeat_area: HotkeyBinding = HotkeyBinding { key_code: -1, modifiers: 0 }
+    pub any_window: HotkeyBinding = HotkeyBinding { key_code: -1, modifiers: 0 }
+    // Shift+Cmd+3 (kVK_ANSI_3 = 20)
+    pub active_window: HotkeyBinding = HotkeyBinding { key_code: 20, modifiers: 768 }
+    // Shift+Cmd+4 (kVK_ANSI_4 = 21)
+    pub scrolling: HotkeyBinding = HotkeyBinding { key_code: 21, modifiers: 768 }
+    pub show_app: HotkeyBinding = HotkeyBinding { key_code: -1, modifiers: 0 }
+    // Ctrl+Opt+Cmd+O (kVK_ANSI_O = 31), ctrl=4096, opt=2048, cmd=256 -> 6400
+    pub ocr_qr: HotkeyBinding = HotkeyBinding { key_code: 31, modifiers: 6400 }
+}
+
+@derive(std.Json)
+pub struct Settings {
+    // "wallpaper" | "transparent" | "solid" | "trim"
+    pub window_bg: str = "wallpaper"
+    pub solid_bg_hex: str = "#2D3138"
+    pub screenshots_folder: str = ""
+    // "png" | "auto"
+    pub save_format: str = "auto"
+    pub jpeg_quality: u32 = 88
+    pub downscale_retina: bool = false
+    pub scroll_max_height: u32 = 20000
+    pub scroll_speed: u32 = 75
+    pub launch_at_startup: bool = true
+    pub after_show: bool = true
+    pub after_copy: bool = false
+    pub after_save: bool = false
+    // "thumbnail" | "editor"
+    pub after_area_crop: str = "editor"
+    // "manual" | "3s" | "5s" | "10s"
+    pub hide_thumbnail: str = "manual"
+    // Pressing Esc in editor copies rendered image to clipboard and closes
+    pub esc_copies_clipboard: bool = true
+    pub show_crosshair: bool = true
+    pub play_sound: bool = false
+    pub copy_as_retina: bool = true
+    // Uploading tab
+    pub upload_mode: str = "none"
+    pub upload_endpoint: str = ""
+    pub hotkeys: HotkeySettings = HotkeySettings {}
+}
+
+pub fn default_settings(home: str) -> Settings {
+    let folder = if home.is_empty() { "/tmp" } else { std.path.join(home, "Desktop") }
+    Settings {
+        screenshots_folder: folder
+    }
+}
+
+pub fn settings_dir(home: str) -> str {
+    std.path.join(std.path.join(home, ".config"), "lancet")
+}
+
+pub fn settings_path(home: str) -> str {
+    std.path.join(settings_dir(home), "settings.json")
+}
+
+pub fn normalize_settings(mut s: Settings, home: str) {
+    if s.screenshots_folder.is_empty() {
+        s.screenshots_folder = if home.is_empty() { "/tmp" } else { std.path.join(home, "Desktop") }
+    }
+    if s.window_bg != "wallpaper" && s.window_bg != "transparent" && s.window_bg != "solid" && s.window_bg != "trim" {
+        s.window_bg = "wallpaper"
+    }
+    if s.save_format != "png" && s.save_format != "auto" {
+        s.save_format = "auto"
+    }
+    if s.after_area_crop != "thumbnail" && s.after_area_crop != "editor" {
+        s.after_area_crop = "editor"
+    }
+    if s.hide_thumbnail != "manual" && s.hide_thumbnail != "3s" && s.hide_thumbnail != "5s" && s.hide_thumbnail != "10s" {
+        s.hide_thumbnail = "manual"
+    }
+    if s.scroll_max_height < 1000 { s.scroll_max_height = 1000 }
+    if s.scroll_max_height > 60000 { s.scroll_max_height = 60000 }
+    if s.scroll_speed > 100 { s.scroll_speed = 100 }
+    if s.jpeg_quality < 40 { s.jpeg_quality = 40 }
+    if s.jpeg_quality > 100 { s.jpeg_quality = 100 }
+}
+
+pub fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let fallback = default_settings(home)
+    if home.is_empty() { return fallback }
+    let path = settings_path(home)
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return fallback
+        std.Malformed { .. } => return fallback
+    }
+    let parsed = std.json.decode<Settings>(raw) catch {
+        std.json.Bad { .. } => return fallback
+    }
+    normalize_settings(mut parsed, home)
+    parsed
+}
+
+pub fn save_settings_json(json_text: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return false }
+    let parsed = std.json.decode<Settings>(json_text) catch {
+        std.json.Bad { .. } => return false
+    }
+    normalize_settings(mut parsed, home)
+    let dir = settings_dir(home)
+    let _ = std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { .. } => return false
+    }
+    let path = settings_path(home)
+    let compact = std.json.encode(parsed)
+    let pretty = std.json.format_pretty(compact) catch {
+        std.json.Bad { .. } => compact
+    }
+    std.sys.write_text(path, pretty) catch {
+        std.sys.IoError { .. } => return false
+    }
+    true
+}
+
+priv fn write_str_to_buf(text: str, mut out: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    let n = bytes.len()
+    if n >= out.len() { return 0 }
+    for i in 0..n {
+        out[i] = bytes[i]
+    }
+    out[n] = 0
+    n
+}
+
+@export("bs_core_load_settings_json")
+pub fn bs_core_load_settings_json(mut out: [u8]) -> u64 {
+    provide { std.sys.Host } {
+        let s = load_settings()
+        let encoded = std.json.encode(s)
+        write_str_to_buf(encoded, mut out)
+    }
+}
+
+@export("bs_core_save_settings_json")
+pub fn bs_core_save_settings_json(input: [u8]) -> i32 {
+    provide { std.sys.Host } {
+        let text = std.text.from_utf8_slice(input) catch {
+            std.Malformed { .. } => return 0
+        }
+        if save_settings_json(text) { 1 } else { 0 }
+    }
+}
+
+@export("bs_core_default_settings_json")
+pub fn bs_core_default_settings_json(mut out: [u8]) -> u64 {
+    provide { std.sys.Host } {
+        let home = std.sys.Env.var("HOME") ?? ""
+        let s = default_settings(home)
+        write_str_to_buf(std.json.encode(s), mut out)
+    }
+}

@@ -1,0 +1,197 @@
+namespace lancet
+
+@derive(std.Json)
+priv struct KernelBenchRow {
+    pub name: str
+    pub input: str
+    pub iterations: u64
+    pub avg_us: f64
+    pub min_us: f64
+    pub throughput: str
+}
+
+@derive(std.Json)
+priv struct BenchReport {
+    pub engine: str = "blood-0.0.26-arm64-opt3"
+    pub kernels: Vec<KernelBenchRow>
+}
+
+pub fn run_kernel_benchmarks(json_out: bool) -> u8 needs { std.sys.Stdio } {
+    // 1. Allocate realistic 3024x1964 Retina 2x RGBA frame (~23.7 MB)
+    let w: u32 = 3024
+    let h: u32 = 1964
+    let n_bytes: u64 = w.to_u64() * h.to_u64() * 4
+    let retina = Vec.filled<u8>(n_bytes, 255)
+    // Paint a dark UI box border inside [400..1800, 300..900] so measure_edges scans real distances
+    let stride = w.to_u64() * 4
+    for y in 300u64..901 {
+        let l = y * stride + 400 * 4
+        let r = y * stride + 1800 * 4
+        retina[l] = 30
+        retina[l + 1] = 30
+        retina[l + 2] = 34
+        retina[r] = 30
+        retina[r + 1] = 30
+        retina[r + 2] = 34
+    }
+    for x in 400u64..1801 {
+        let t = 300 * stride + x * 4
+        let b = 900 * stride + x * 4
+        retina[t] = 30
+        retina[t + 1] = 30
+        retina[t + 2] = 34
+        retina[b] = 30
+        retina[b + 1] = 30
+        retina[b + 2] = 34
+    }
+
+    let rows = Vec.new<KernelBenchRow>()
+
+    // Bench 1: measure_edges (Smart Pixel Ruler on 3024x1964 Retina)
+    let iters_m: u64 = 5000
+    let min_m: u64 = std.u64.MAX
+    let sum_m: u64 = 0
+    let sink: i32 = 0
+    for _ in 0..iters_m {
+        let t0 = std.perf.now_ns()
+        let res = measure_edges(retina.view_of(), w, h, 1100, 600, 36)
+        let dt = std.perf.now_ns() - t0
+        sink += res.width
+        sum_m += dt
+        if dt < min_m { min_m = dt }
+    }
+    rows.push(KernelBenchRow {
+        name: "measure_edges (Smart Pixel Ruler)"
+        input: "3024x1964 Retina RGBA"
+        iterations: iters_m
+        avg_us: (sum_m.to_f64() / iters_m.to_f64()) / 1000.0
+        min_us: min_m.to_f64() / 1000.0
+        throughput: "2,000 px cross-scan (sink=$sink)"
+    })
+
+    // Bench 2: should_use_jpeg (Auto PNG/JPEG entropy classifier on 3024x1964 Retina)
+    let iters_j: u64 = 500
+    let min_j: u64 = std.u64.MAX
+    let sum_j: u64 = 0
+    let jsink: u64 = 0
+    for _ in 0..iters_j {
+        let t0 = std.perf.now_ns()
+        let is_jpg = should_use_jpeg(retina.view_of(), w, h)
+        let dt = std.perf.now_ns() - t0
+        if is_jpg { jsink += 1 }
+        sum_j += dt
+        if dt < min_j { min_j = dt }
+    }
+    rows.push(KernelBenchRow {
+        name: "should_use_jpeg (Auto PNG/JPEG)"
+        input: "3024x1964 Retina RGBA"
+        iterations: iters_j
+        avg_us: (sum_j.to_f64() / iters_j.to_f64()) / 1000.0
+        min_us: min_j.to_f64() / 1000.0
+        throughput: "25,600 grid samples (hits=$jsink)"
+    })
+
+    // Bench 3: pixelate_region (600x200 redaction block on Retina buffer)
+    let iters_p: u64 = 200
+    let min_p: u64 = std.u64.MAX
+    let sum_p: u64 = 0
+    for _ in 0..iters_p {
+        let t0 = std.perf.now_ns()
+        pixelate_region(mut retina.items.slice_mut(0, n_bytes), w, h, 500, 400, 600, 200, 12)
+        let dt = std.perf.now_ns() - t0
+        sum_p += dt
+        if dt < min_p { min_p = dt }
+    }
+    rows.push(KernelBenchRow {
+        name: "pixelate_region (Blur/Mosaic)"
+        input: "600x200 ROI in 3024x1964"
+        iterations: iters_p
+        avg_us: (sum_p.to_f64() / iters_p.to_f64()) / 1000.0
+        min_us: min_p.to_f64() / 1000.0
+        throughput: "120,000 px redaction"
+    })
+
+    // Bench 4: find_scroll_overlap (Two-pass stitcher on 1200x1000 frames)
+    let sw: u32 = 1200
+    let sh: u32 = 1000
+    let sbytes = sw.to_u64() * sh.to_u64() * 4
+    let prev = Vec.filled<u8>(sbytes, 255)
+    let curr = Vec.filled<u8>(sbytes, 255)
+    for y in 0u64..1000 {
+        let row_off = y * sw.to_u64() * 4
+        let v1 = ((y * 7) % 251).to_u8()
+        let v2 = (((y + 320) * 7) % 251).to_u8()
+        let x: u64 = 0
+        while x < sw.to_u64() {
+            let p = row_off + x * 4
+            prev[p] = v1
+            prev[p + 1] = ((x * 3 + y) % 239).to_u8()
+            curr[p] = v2
+            curr[p + 1] = ((x * 3 + y + 320) % 239).to_u8()
+            x += 8
+        }
+    }
+    let iters_s: u64 = 50
+    let min_s: u64 = std.u64.MAX
+    let sum_s: u64 = 0
+    let ov_last: u32 = 0
+    for _ in 0..iters_s {
+        let t0 = std.perf.now_ns()
+        ov_last = find_scroll_overlap(prev.view_of(), curr.view_of(), sw, sh, sh)
+        let dt = std.perf.now_ns() - t0
+        sum_s += dt
+        if dt < min_s { min_s = dt }
+    }
+    rows.push(KernelBenchRow {
+        name: "find_scroll_overlap (Scroll Stitcher)"
+        input: "1200x1000 Retina frames"
+        iterations: iters_s
+        avg_us: (sum_s.to_f64() / iters_s.to_f64()) / 1000.0
+        min_us: min_s.to_f64() / 1000.0
+        throughput: "exact overlap=${ov_last}px"
+    })
+
+    // Bench 5: Settings JSON encode + decode roundtrip
+    let sample_cfg = default_settings("/Users/eric")
+    let iters_cfg: u64 = 2000
+    let min_cfg: u64 = std.u64.MAX
+    let sum_cfg: u64 = 0
+    let ok_cnt: u64 = 0
+    for _ in 0..iters_cfg {
+        let t0 = std.perf.now_ns()
+        let enc = std.json.encode(sample_cfg)
+        let _ = std.json.decode<Settings>(enc) catch {
+            std.json.Bad { .. } => default_settings("/Users/eric")
+        }
+        let dt = std.perf.now_ns() - t0
+        ok_cnt += 1
+        sum_cfg += dt
+        if dt < min_cfg { min_cfg = dt }
+    }
+    rows.push(KernelBenchRow {
+        name: "settings JSON encode+decode"
+        input: "Full Settings + 8 Hotkeys"
+        iterations: iters_cfg
+        avg_us: (sum_cfg.to_f64() / iters_cfg.to_f64()) / 1000.0
+        min_us: min_cfg.to_f64() / 1000.0
+        throughput: "$ok_cnt roundtrips"
+    })
+
+    if json_out {
+        let rep = BenchReport { kernels: move rows }
+        let pretty = std.json.format_pretty(std.json.encode(rep)) catch {
+            std.json.Bad { .. } => std.json.encode(rep)
+        }
+        return write_stdout("$pretty\n")
+    }
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("Lancet Native Blood Core Benchmarks (arm64 --opt 3)\n")
+    out.push_str("--------------------------------------------------------------------------------\n")
+    for i in 0..rows.len() {
+        let r = rows[i]
+        out.push_str("${r.name}  |  ${r.input}  |  avg: ${r.avg_us} us  |  min: ${r.min_us} us  (${r.throughput})\n")
+    }
+    let text = out.to_str() catch { std.Malformed { .. } => return 1 }
+    write_stdout(text)
+}

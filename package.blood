@@ -1,0 +1,36 @@
+Package {
+    name: "lancet"
+    version: "0.1.0"
+    entry: "lancet.main"
+    toolchain: "0.0.26"
+    ffi: Ffi {
+        symbols: ["bs_mac_*", "bs_core_*"]
+        macos: Link {
+            c_sources: [
+                "macos/bs_app.m",
+                "macos/bs_capture.m",
+                "macos/bs_editor.m",
+                "macos/bs_prefs.m",
+                "macos/bs_cli.m"
+            ]
+            include_dirs: ["macos"]
+            c_flags: ["-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-deprecated-declarations"]
+            frameworks: [
+                "Cocoa",
+                "Carbon",
+                "QuartzCore",
+                "CoreGraphics",
+                "ScreenCaptureKit",
+                "Vision",
+                "ImageIO",
+                "UniformTypeIdentifiers",
+                "ServiceManagement",
+                "Accelerate"
+            ]
+        }
+    }
+    batches: [
+        Batch { name: "lancet", include: ["src/*.blood"], exclude: ["src/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Leaf], include: ["src/*_tests.blood"] }
+    ]
+}

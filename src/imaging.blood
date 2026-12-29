@@ -1,0 +1,331 @@
+namespace lancet
+
+@repr(C) @derive(Copy, Eq)
+pub struct MeasureResult {
+    pub left: i32
+    pub right: i32
+    pub top: i32
+    pub bottom: i32
+    pub width: i32
+    pub height: i32
+}
+
+priv fn abs_diff_u8(a: u8, b: u8) -> u32 {
+    if a >= b { (a - b).to_u64().to_u32() } else { (b - a).to_u64().to_u32() }
+}
+
+priv fn pixel_delta(pixels: [u8], idx_a: u64, idx_b: u64) -> u32 {
+    let dr = abs_diff_u8(pixels[idx_a], pixels[idx_b])
+    let dg = abs_diff_u8(pixels[idx_a + 1], pixels[idx_b + 1])
+    let db = abs_diff_u8(pixels[idx_a + 2], pixels[idx_b + 2])
+    let da = abs_diff_u8(pixels[idx_a + 3], pixels[idx_b + 3])
+    dr + dg + db + da
+}
+
+/// Smart edge-snapping pixel ruler: starting at (x, y), expands left, right, up, and down
+/// until hitting a color contrast edge exceeding `threshold` (sum of RGBA channel diffs).
+pub fn measure_edges(pixels: [u8], width: u32, height: u32, x: u32, y: u32, threshold: u32) -> MeasureResult {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if w == 0 || h == 0 || pixels.len() < w * h * 4 {
+        return MeasureResult { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }
+    }
+    let sx = if x.to_u64() >= w { w - 1 } else { x.to_u64() }
+    let sy = if y.to_u64() >= h { h - 1 } else { y.to_u64() }
+    let stride = w * 4
+    let origin = sy * stride + sx * 4
+
+    // Scan left
+    let left = sx
+    loop {
+        if left == 0 { break }
+        let next = left - 1
+        let idx = sy * stride + next * 4
+        if pixel_delta(pixels, origin, idx) > threshold { break }
+        left = next
+    }
+
+    // Scan right
+    let right = sx
+    loop {
+        if right + 1 >= w { break }
+        let next = right + 1
+        let idx = sy * stride + next * 4
+        if pixel_delta(pixels, origin, idx) > threshold { break }
+        right = next
+    }
+
+    // Scan up (smaller y)
+    let top = sy
+    loop {
+        if top == 0 { break }
+        let next = top - 1
+        let idx = next * stride + sx * 4
+        if pixel_delta(pixels, origin, idx) > threshold { break }
+        top = next
+    }
+
+    // Scan down (larger y)
+    let bottom = sy
+    loop {
+        if bottom + 1 >= h { break }
+        let next = bottom + 1
+        let idx = next * stride + sx * 4
+        if pixel_delta(pixels, origin, idx) > threshold { break }
+        bottom = next
+    }
+
+    MeasureResult {
+        left: left.to_i64().to_i32()
+        right: right.to_i64().to_i32()
+        top: top.to_i64().to_i32()
+        bottom: bottom.to_i64().to_i32()
+        width: (right - left + 1).to_i64().to_i32()
+        height: (bottom - top + 1).to_i64().to_i32()
+    }
+}
+
+priv fn hex_nibble(n: u8) -> u8 {
+    if n < 10 { 48 + n } else { 55 + n }
+}
+
+pub fn format_hex_rgb(r: u8, g: u8, b: u8) -> str {
+    let out = std.bytes.Bytes.with_capacity(7)
+    out.push_byte(35) // '#'
+    out.push_byte(hex_nibble(r >> 4))
+    out.push_byte(hex_nibble(r & 15))
+    out.push_byte(hex_nibble(g >> 4))
+    out.push_byte(hex_nibble(g & 15))
+    out.push_byte(hex_nibble(b >> 4))
+    out.push_byte(hex_nibble(b & 15))
+    out.to_str() catch {
+        std.Malformed { .. } => "#000000"
+    }
+}
+
+/// Decides whether "Auto (PNG/JPEG)" should save as JPEG (returns true) or PNG (returns false).
+/// Transparent images always stay PNG. Flat UI screenshots with low gradient entropy stay crisp PNG.
+/// Photographic / rich-gradient captures use compact JPEG.
+pub fn should_use_jpeg(pixels: [u8], width: u32, height: u32) -> bool {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if w == 0 || h == 0 || pixels.len() < w * h * 4 { return false }
+    let step_x: u64 = if w > 160 { w / 160 } else { 1 }
+    let step_y: u64 = if h > 160 { h / 160 } else { 1 }
+    let stride = w * 4
+    let samples: u64 = 0
+    let smooth_grad: u64 = 0
+
+    let y: u64 = 0
+    while y < h {
+        let x: u64 = 0
+        while x < w {
+            let idx = y * stride + x * 4
+            // Any translucency forces PNG to preserve alpha channel
+            if pixels[idx + 3] < 252 { return false }
+            if x + step_x < w {
+                let nidx = y * stride + (x + step_x) * 4
+                let diff = pixel_delta(pixels, idx, nidx)
+                // Continuous subtle color transitions are strong photo/wallpaper indicators
+                if diff >= 3 && diff <= 42 {
+                    smooth_grad += 1
+                }
+                samples += 1
+            }
+            x += step_x
+        }
+        y += step_y
+    }
+    if samples == 0 { return false }
+    // If > 48% of sampled horizontal steps are smooth photo-like gradients, JPEG saves huge space
+    smooth_grad * 100 > samples * 48
+}
+
+/// Finds the vertical pixel overlap between the bottom of `prev` and the top of `curr`
+/// for seamless scrolling screenshot stitching. Uses a two-pass coarse-to-fine scan
+/// (stride 4 then exact ±4 refinement) for 3-4x faster matching with exact 1px accuracy.
+pub fn find_scroll_overlap(prev: [u8], curr: [u8], width: u32, prev_h: u32, curr_h: u32) -> u32 {
+    let w = width.to_u64()
+    let ph = prev_h.to_u64()
+    let ch = curr_h.to_u64()
+    if w < 16 || ph < 32 || ch < 32 { return 0 }
+    if prev.len() < w * ph * 4 || curr.len() < w * ch * 4 { return 0 }
+
+    let stride = w * 4
+    let x_start = w / 10
+    let x_end = (w * 85) / 100
+    let x_step: u64 = if x_end - x_start > 96 { (x_end - x_start) / 96 } else { 1 }
+
+    let band_h: u64 = 24
+    let curr_anchor_y: u64 = if ch > 160 { ch / 5 } else { 8 }
+    if curr_anchor_y + band_h >= ch { return 0 }
+
+    let max_shift = if ph < ch { ph } else { ch }
+    let min_overlap: u64 = band_h + curr_anchor_y + 4
+    if max_shift <= min_overlap { return 0 }
+
+    let num_x = (x_end - x_start + x_step - 1) / x_step
+    let total_samples = num_x * (band_h / 2)
+    if total_samples == 0 { return 0 }
+
+    let best_overlap: u64 = 0
+    let best_err: u64 = std.u64.MAX
+
+    // Pass 1: Coarse scan every 4 rows
+    let ov = min_overlap
+    while ov < max_shift {
+        let prev_base_y = ph - ov + curr_anchor_y
+        if prev_base_y + band_h <= ph {
+            let err: u64 = 0
+            let dy: u64 = 0
+            while dy < band_h {
+                let py = (prev_base_y + dy) * stride
+                let cy = (curr_anchor_y + dy) * stride
+                let x = x_start
+                while x < x_end {
+                    let pi = py + x * 4
+                    let ci = cy + x * 4
+                    err += abs_diff_u8(prev[pi], curr[ci]).to_u64()
+                    err += abs_diff_u8(prev[pi + 1], curr[ci + 1]).to_u64()
+                    err += abs_diff_u8(prev[pi + 2], curr[ci + 2]).to_u64()
+                    x += x_step
+                }
+                if err >= best_err { break }
+                dy += 2
+            }
+            if err < best_err {
+                best_err = err
+                best_overlap = ov
+                if err == 0 { break }
+            }
+        }
+        ov += 4
+    }
+
+    // Pass 2: Exact 1px refinement around coarse winner (and tail)
+    let lo = if best_overlap > min_overlap + 4 { best_overlap - 4 } else { min_overlap }
+    let hi = if best_overlap + 5 < max_shift { best_overlap + 5 } else { max_shift }
+    let rov = lo
+    while rov < hi {
+        let prev_base_y = ph - rov + curr_anchor_y
+        if prev_base_y + band_h <= ph {
+            let err: u64 = 0
+            let dy: u64 = 0
+            while dy < band_h {
+                let py = (prev_base_y + dy) * stride
+                let cy = (curr_anchor_y + dy) * stride
+                let x = x_start
+                while x < x_end {
+                    let pi = py + x * 4
+                    let ci = cy + x * 4
+                    err += abs_diff_u8(prev[pi], curr[ci]).to_u64()
+                    err += abs_diff_u8(prev[pi + 1], curr[ci + 1]).to_u64()
+                    err += abs_diff_u8(prev[pi + 2], curr[ci + 2]).to_u64()
+                    x += x_step
+                }
+                if err >= best_err { break }
+                dy += 2
+            }
+            if err < best_err {
+                best_err = err
+                best_overlap = rov
+                if err == 0 { break }
+            }
+        }
+        rov += 1
+    }
+
+    if best_err > total_samples * 12 {
+        return 0
+    }
+    best_overlap.to_u32()
+}
+
+/// Pure Blood pixelation filter over an RGBA buffer rectangle (in-place).
+pub fn pixelate_region(mut pixels: [u8], width: u32, height: u32, rx: u32, ry: u32, rw: u32, rh: u32, block: u32) {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if w == 0 || h == 0 || pixels.len() < w * h * 4 { return }
+    let blk: u64 = if block < 2 { 8 } else { block.to_u64() }
+    let x0 = rx.to_u64()
+    let y0 = ry.to_u64()
+    let x1 = if x0 + rw.to_u64() > w { w } else { x0 + rw.to_u64() }
+    let y1 = if y0 + rh.to_u64() > h { h } else { y0 + rh.to_u64() }
+    let stride = w * 4
+
+    let by = y0
+    while by < y1 {
+        let bx = x0
+        let by_end = if by + blk > y1 { y1 } else { by + blk }
+        while bx < x1 {
+            let bx_end = if bx + blk > x1 { x1 } else { bx + blk }
+            let sr: u64 = 0
+            let sg: u64 = 0
+            let sb: u64 = 0
+            let sa: u64 = 0
+            let count: u64 = 0
+            for yy in by..by_end {
+                let row = yy * stride
+                for xx in bx..bx_end {
+                    let idx = row + xx * 4
+                    sr += pixels[idx].to_u64()
+                    sg += pixels[idx + 1].to_u64()
+                    sb += pixels[idx + 2].to_u64()
+                    sa += pixels[idx + 3].to_u64()
+                    count += 1
+                }
+            }
+            if count > 0 {
+                let ar = (sr / count).to_u8()
+                let ag = (sg / count).to_u8()
+                let ab = (sb / count).to_u8()
+                let aa = (sa / count).to_u8()
+                for yy in by..by_end {
+                    let row = yy * stride
+                    for xx in bx..bx_end {
+                        let idx = row + xx * 4
+                        pixels[idx] = ar
+                        pixels[idx + 1] = ag
+                        pixels[idx + 2] = ab
+                        pixels[idx + 3] = aa
+                    }
+                }
+            }
+            bx += blk
+        }
+        by += blk
+    }
+}
+
+@export("bs_core_measure_at")
+pub fn bs_core_measure_at(pixels: [u8], width: u32, height: u32, x: u32, y: u32, threshold: u32) -> MeasureResult {
+    measure_edges(pixels, width, height, x, y, threshold)
+}
+
+@export("bs_core_should_use_jpeg")
+pub fn bs_core_should_use_jpeg(pixels: [u8], width: u32, height: u32) -> i32 {
+    if should_use_jpeg(pixels, width, height) { 1 } else { 0 }
+}
+
+@export("bs_core_find_scroll_overlap")
+pub fn bs_core_find_scroll_overlap(prev: [u8], curr: [u8], width: u32, prev_h: u32, curr_h: u32) -> u32 {
+    find_scroll_overlap(prev, curr, width, prev_h, curr_h)
+}
+
+@export("bs_core_pixelate_region")
+pub fn bs_core_pixelate_region(mut pixels: [u8], width: u32, height: u32, rx: u32, ry: u32, rw: u32, rh: u32, block: u32) {
+    pixelate_region(mut pixels, width, height, rx, ry, rw, rh, block)
+}
+
+@export("bs_core_format_hex")
+pub fn bs_core_format_hex(r: u8, g: u8, b: u8, mut out: [u8]) -> u64 {
+    let hex = format_hex_rgb(r, g, b)
+    let bytes = std.bytes.of_str(hex)
+    let n = bytes.len()
+    if n >= out.len() { return 0 }
+    for i in 0..n {
+        out[i] = bytes[i]
+    }
+    out[n] = 0
+    n
+}

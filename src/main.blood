@@ -1,0 +1,464 @@
+namespace lancet
+
+extern service MacBridge {
+    fn run_app() -> i32 = "bs_mac_run_app"
+    fn run_cli(req_json: [u8]) -> i32 = "bs_mac_run_cli"
+}
+
+@derive(std.Json)
+priv struct AnnotateOp {
+    pub kind: str = ""
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub x2: f64 = 0.0
+    pub y2: f64 = 0.0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    pub text: str = ""
+    pub color: str = ""
+    pub stroke: f64 = 4.0
+    pub style: str = ""
+    pub counter: i32 = 0
+}
+
+@derive(std.Json)
+priv struct CliRequest {
+    pub cmd: str = ""
+    pub out_path: str = ""
+    pub copy: bool = false
+    pub open_editor: bool = false
+    pub json_out: bool = false
+    pub bg_override: str = ""
+    pub app_filter: str = ""
+    pub title_filter: str = ""
+    pub window_id: u32 = 0
+    pub has_rect: bool = false
+    pub rx: f64 = 0.0
+    pub ry: f64 = 0.0
+    pub rw: f64 = 0.0
+    pub rh: f64 = 0.0
+    pub max_height: u32 = 0
+    pub speed: u32 = 0
+    pub target_path: str = ""
+    pub prefs_tab: i32 = 0
+    pub ops: Vec<AnnotateOp> = []
+    pub ops_json: str = ""
+    pub backdrop: str = ""
+    pub has_crop: bool = false
+    pub cx: f64 = 0.0
+    pub cy: f64 = 0.0
+    pub cw: f64 = 0.0
+    pub ch: f64 = 0.0
+    pub has_resize: bool = false
+    pub resize_w: f64 = 0.0
+    pub resize_h: f64 = 0.0
+}
+
+pub fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text).view_of()) catch {
+        std.sys.IoError { .. } => return 1
+    }
+    0
+}
+
+priv fn print_usage() -> u8 needs { std.sys.Stdio } {
+    let text = """
+        Lancet — Fast native macOS screenshot, annotation & CLI engine (built in Blood)
+
+        Default Global Hotkeys:
+          ⇧⌘1  Fullscreen       ⇧⌘2  Area (Section)      ⇧⌘3  Active Window (App)
+          ⇧⌘4  Scrolling        ⌃⌥⌘O Instant Text / QR   ⌘K   Quick Actions Palette
+
+        CLI Usage:
+          lancet                                Launch menu-bar app
+          lancet fullscreen|screen [flags]      Capture display under cursor
+          lancet area|section [flags]           Capture area (interactive, or --rect x,y,w,h)
+          lancet window|app [flags]             Capture active or matched app window
+          lancet scrolling|fullpage [flags]     Full-page scrolling capture (window, --app, or --rect)
+          lancet annotate|edit <IMG> [ops...]   Headless drawing, highlight, blur, crop, resize & export
+          lancet windows [--json]               List on-screen capturable windows
+          lancet ocr [IMAGE_PATH | --rect ...]  Run Apple Vision OCR + QR recognition
+          lancet open <IMAGE_PATH>              Open image file in Lancet Editor
+          lancet prefs [general|hotkeys]        Open Preferences window
+          lancet config [get|reset]             Inspect or reset Lancet settings JSON
+          lancet bench [--json]                 Run native Blood core kernel benchmarks
+          lancet self-shot <OUT_DIR>            Render full-desktop screenshots with Lancet open
+
+        Capture Flags:
+          -o, --out <PATH>        Save output image to PATH (prints path to stdout)
+          --copy                  Copy result to clipboard
+          --open                  Open result in Lancet Editor
+          --bg <MODE>             Window background: wallpaper | transparent | solid | trim
+          --rect x,y,w,h          Non-interactive capture rect (screen points)
+          --app <NAME>            Match window by application name (substring)
+          --title <SUBSTR>        Match window by window title (substring)
+          --id <WINDOW_ID>        Match window by CGWindowID
+          --max-height <PX>       Override scrolling capture max height (default 20000)
+          --speed <10..100>       Override scrolling capture speed (default 75)
+          --json                  Print machine-readable JSON output (ideal for agents)
+
+        Annotate / Edit Flags (top-left image-pt coordinates, repeatable in order):
+          --color <#RRGGBB>       Active ink color for following ops (default #FF564C)
+          --stroke <PX>           Stroke / font size for following ops (default 4)
+          --style <STYLE>         curved|straight|double|badge|plain|filled|outline|blur|pixelate|erase
+          --highlight x,y,w,h     Translucent multiply-blended highlight band (default #FFD83D)
+          --arrow x1,y1,x2,y2     Draw arrow from (x1,y1) to (x2,y2)
+          --text x,y,LABEL        Draw text callout badge or plain text
+          --rect x,y,w,h          Draw rectangle
+          --oval x,y,w,h          Draw oval / ellipse
+          --line x1,y1,x2,y2      Draw straight line
+          --counter x,y[,N]       Place numbered step badge
+          --blur x,y,w,h          Gaussian blur redaction
+          --pixelate x,y,w,h      Blood native mosaic pixelate redaction
+          --erase x,y,w,h         Smart background-fill erase
+          --spotlight x,y,w,h     Dim everything outside region
+          --magnifier x,y,DIAM    Circular zoom loupe centered at (x,y)
+          --measure x,y           Blood smart edge-snapping pixel ruler at (x,y)
+          --crop x,y,w,h          Crop image
+          --resize w,h            Resize image (pt)
+          --backdrop MODE         Wrap in rounded shadow frame: wallpaper | gradient | solid
+          --ops <JSON_ARRAY>      Batch JSON array of annotation ops
+        """
+    write_stdout(text)
+}
+
+priv fn parse_four(spec: str, mut a: f64, mut b: f64, mut c: f64, mut d: f64) -> bool {
+    let parts = spec.split(",")
+    if parts.len() != 4 { return false }
+    let v0 = std.num.parse_f64(parts[0].trim()) catch { std.Malformed { .. } => return false }
+    let v1 = std.num.parse_f64(parts[1].trim()) catch { std.Malformed { .. } => return false }
+    let v2 = std.num.parse_f64(parts[2].trim()) catch { std.Malformed { .. } => return false }
+    let v3 = std.num.parse_f64(parts[3].trim()) catch { std.Malformed { .. } => return false }
+    a = v0
+    b = v1
+    c = v2
+    d = v3
+    true
+}
+
+priv fn parse_two(spec: str, mut a: f64, mut b: f64) -> bool {
+    let parts = spec.split(",")
+    if parts.len() != 2 { return false }
+    let v0 = std.num.parse_f64(parts[0].trim()) catch { std.Malformed { .. } => return false }
+    let v1 = std.num.parse_f64(parts[1].trim()) catch { std.Malformed { .. } => return false }
+    a = v0
+    b = v1
+    true
+}
+
+priv fn parse_three_num(spec: str, mut a: f64, mut b: f64, mut c: f64) -> bool {
+    let parts = spec.split(",")
+    if parts.len() != 3 { return false }
+    let v0 = std.num.parse_f64(parts[0].trim()) catch { std.Malformed { .. } => return false }
+    let v1 = std.num.parse_f64(parts[1].trim()) catch { std.Malformed { .. } => return false }
+    let v2 = std.num.parse_f64(parts[2].trim()) catch { std.Malformed { .. } => return false }
+    a = v0
+    b = v1
+    c = v2
+    true
+}
+
+priv fn canonical_cmd(raw: str) -> str {
+    if raw == "screen" { return "fullscreen" }
+    if raw == "section" { return "area" }
+    if raw == "app" { return "window" }
+    if raw == "fullpage" || raw == "full-page" || raw == "scroll" { return "scrolling" }
+    if raw == "edit" || raw == "draw" { return "annotate" }
+    raw.clone()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let settings = load_settings()
+        let args = std.os.args()
+        if args.is_empty() {
+            provide { MacBridge } {
+                return if MacBridge.run_app() == 0 { 0 } else { 1 }
+            }
+        }
+
+        let cmd = canonical_cmd(args[0])
+        if cmd == "-h" || cmd == "--help" || cmd == "help" {
+            return print_usage()
+        }
+
+        if cmd == "bench" {
+            let want_json = args.len() >= 2 && args[1] == "--json"
+            return run_kernel_benchmarks(want_json)
+        }
+
+        if cmd == "config" {
+            if args.len() >= 2 && args[1] == "reset" {
+                let home = std.sys.Env.var("HOME") ?? ""
+                let def = default_settings(home)
+                let _ = save_settings_json(std.json.encode(def))
+                let out = std.json.format_pretty(std.json.encode(def)) catch { std.json.Bad { .. } => std.json.encode(def) }
+                return write_stdout("$out\n")
+            }
+            let out = std.json.format_pretty(std.json.encode(settings)) catch { std.json.Bad { .. } => std.json.encode(settings) }
+            return write_stdout("$out\n")
+        }
+
+        let req = CliRequest { cmd: cmd.clone() }
+        let cur_color: str = ""
+        let cur_stroke: f64 = 4.0
+        let cur_style: str = ""
+        let auto_counter: i32 = 1
+
+        let i: u64 = 1
+        while i < args.len() {
+            let a = args[i]
+            if (a == "-o" || a == "--out") && i + 1 < args.len() {
+                req.out_path = args[i + 1].clone()
+                i += 2
+            } else if a == "--copy" {
+                req.copy = true
+                i += 1
+            } else if a == "--open" {
+                req.open_editor = true
+                i += 1
+            } else if a == "--json" {
+                req.json_out = true
+                i += 1
+            } else if a == "--bg" && i + 1 < args.len() {
+                req.bg_override = args[i + 1].clone()
+                i += 2
+            } else if a == "--app" && i + 1 < args.len() {
+                req.app_filter = args[i + 1].clone()
+                i += 2
+            } else if a == "--title" && i + 1 < args.len() {
+                req.title_filter = args[i + 1].clone()
+                i += 2
+            } else if a == "--id" && i + 1 < args.len() {
+                let wid = std.num.parse_u64(args[i + 1]) catch {
+                    std.Malformed { .. } => 0
+                    std.Overflow { .. } => 0
+                }
+                req.window_id = wid.to_u32()
+                i += 2
+            } else if a == "--max-height" && i + 1 < args.len() {
+                let mh = std.num.parse_u64(args[i + 1]) catch {
+                    std.Malformed { .. } => 0
+                    std.Overflow { .. } => 0
+                }
+                req.max_height = mh.to_u32()
+                i += 2
+            } else if a == "--speed" && i + 1 < args.len() {
+                let sp = std.num.parse_u64(args[i + 1]) catch {
+                    std.Malformed { .. } => 0
+                    std.Overflow { .. } => 0
+                }
+                req.speed = sp.to_u32()
+                i += 2
+            } else if a == "--color" && i + 1 < args.len() {
+                cur_color = args[i + 1].clone()
+                i += 2
+            } else if a == "--stroke" && i + 1 < args.len() {
+                cur_stroke = std.num.parse_f64(args[i + 1]) catch { std.Malformed { .. } => 4.0 }
+                i += 2
+            } else if a == "--style" && i + 1 < args.len() {
+                cur_style = args[i + 1].clone()
+                i += 2
+            } else if a == "--backdrop" && i + 1 < args.len() {
+                req.backdrop = args[i + 1].clone()
+                i += 2
+            } else if a == "--ops" && i + 1 < args.len() {
+                req.ops_json = args[i + 1].clone()
+                i += 2
+            } else if a == "--crop" && i + 1 < args.len() {
+                let x = 0.0
+                let y = 0.0
+                let w = 0.0
+                let h = 0.0
+                if !parse_four(args[i + 1], mut x, mut y, mut w, mut h) || w <= 0.0 || h <= 0.0 {
+                    std.sys.Stdio.eprintln("lancet: invalid --crop (expected x,y,w,h)")
+                    return 2
+                }
+                req.has_crop = true
+                req.cx = x
+                req.cy = y
+                req.cw = w
+                req.ch = h
+                i += 2
+            } else if a == "--resize" && i + 1 < args.len() {
+                let rw = 0.0
+                let rh = 0.0
+                if !parse_two(args[i + 1], mut rw, mut rh) || rw <= 0.0 || rh <= 0.0 {
+                    std.sys.Stdio.eprintln("lancet: invalid --resize (expected w,h)")
+                    return 2
+                }
+                req.has_resize = true
+                req.resize_w = rw
+                req.resize_h = rh
+                i += 2
+            } else if (a == "--highlight" || a == "--blur" || a == "--pixelate" || a == "--erase" ||
+                       a == "--spotlight" || a == "--oval") && i + 1 < args.len() {
+                let x = 0.0
+                let y = 0.0
+                let w = 0.0
+                let h = 0.0
+                if !parse_four(args[i + 1], mut x, mut y, mut w, mut h) {
+                    std.sys.Stdio.eprintln("lancet: invalid $a (expected x,y,w,h)")
+                    return 2
+                }
+                let kind = if a == "--highlight" { "highlight" }
+                    else if a == "--blur" { "blur" }
+                    else if a == "--pixelate" { "pixelate" }
+                    else if a == "--erase" { "erase" }
+                    else if a == "--spotlight" { "spotlight" }
+                    else { "oval" }
+                req.ops.push(AnnotateOp {
+                    kind: kind
+                    x: x
+                    y: y
+                    w: w
+                    h: h
+                    color: cur_color.clone()
+                    stroke: cur_stroke
+                    style: cur_style.clone()
+                })
+                i += 2
+            } else if a == "--rect" && i + 1 < args.len() {
+                let x = 0.0
+                let y = 0.0
+                let w = 0.0
+                let h = 0.0
+                if !parse_four(args[i + 1], mut x, mut y, mut w, mut h) || w <= 0.0 || h <= 0.0 {
+                    std.sys.Stdio.eprintln("lancet: invalid --rect (expected x,y,w,h)")
+                    return 2
+                }
+                if req.cmd == "annotate" {
+                    req.ops.push(AnnotateOp {
+                        kind: "rect"
+                        x: x
+                        y: y
+                        w: w
+                        h: h
+                        color: cur_color.clone()
+                        stroke: cur_stroke
+                        style: cur_style.clone()
+                    })
+                } else {
+                    req.has_rect = true
+                    req.rx = x
+                    req.ry = y
+                    req.rw = w
+                    req.rh = h
+                }
+                i += 2
+            } else if (a == "--arrow" || a == "--line") && i + 1 < args.len() {
+                let x1 = 0.0
+                let y1 = 0.0
+                let x2 = 0.0
+                let y2 = 0.0
+                if !parse_four(args[i + 1], mut x1, mut y1, mut x2, mut y2) {
+                    std.sys.Stdio.eprintln("lancet: invalid $a (expected x1,y1,x2,y2)")
+                    return 2
+                }
+                req.ops.push(AnnotateOp {
+                    kind: if a == "--arrow" { "arrow" } else { "line" }
+                    x: x1
+                    y: y1
+                    x2: x2
+                    y2: y2
+                    color: cur_color.clone()
+                    stroke: cur_stroke
+                    style: cur_style.clone()
+                })
+                i += 2
+            } else if a == "--text" && i + 1 < args.len() {
+                let spec = args[i + 1]
+                let c1 = spec.find(",") catch { NotFound { .. } => {
+                    std.sys.Stdio.eprintln("lancet: invalid --text (expected x,y,LABEL)")
+                    return 2
+                } }
+                let c2 = spec.find_from(",", c1 + 1) catch { NotFound { .. } => {
+                    std.sys.Stdio.eprintln("lancet: invalid --text (expected x,y,LABEL)")
+                    return 2
+                } }
+                let tx = std.num.parse_f64(spec[0..c1].trim()) catch { std.Malformed { .. } => return 2 }
+                let ty = std.num.parse_f64(spec[c1 + 1..c2].trim()) catch { std.Malformed { .. } => return 2 }
+                let lbl = spec[c2 + 1..spec.len()].clone()
+                req.ops.push(AnnotateOp {
+                    kind: "text"
+                    x: tx
+                    y: ty
+                    text: lbl
+                    color: cur_color.clone()
+                    stroke: cur_stroke
+                    style: cur_style.clone()
+                })
+                i += 2
+            } else if a == "--counter" && i + 1 < args.len() {
+                let cx = 0.0
+                let cy = 0.0
+                let cn = 0.0
+                let num = auto_counter
+                if parse_three_num(args[i + 1], mut cx, mut cy, mut cn) {
+                    num = cn.to_i64().to_i32()
+                    auto_counter = num + 1
+                } else if parse_two(args[i + 1], mut cx, mut cy) {
+                    auto_counter += 1
+                } else {
+                    std.sys.Stdio.eprintln("lancet: invalid --counter (expected x,y[,N])")
+                    return 2
+                }
+                req.ops.push(AnnotateOp {
+                    kind: "counter"
+                    x: cx
+                    y: cy
+                    counter: num
+                    color: cur_color.clone()
+                    stroke: cur_stroke
+                })
+                i += 2
+            } else if a == "--magnifier" && i + 1 < args.len() {
+                let mx = 0.0
+                let my = 0.0
+                let md = 120.0
+                if !parse_three_num(args[i + 1], mut mx, mut my, mut md) {
+                    std.sys.Stdio.eprintln("lancet: invalid --magnifier (expected x,y,DIAM)")
+                    return 2
+                }
+                req.ops.push(AnnotateOp {
+                    kind: "magnifier"
+                    x: mx
+                    y: my
+                    w: md
+                    h: md
+                    stroke: cur_stroke
+                })
+                i += 2
+            } else if a == "--measure" && i + 1 < args.len() {
+                let mx = 0.0
+                let my = 0.0
+                if !parse_two(args[i + 1], mut mx, mut my) {
+                    std.sys.Stdio.eprintln("lancet: invalid --measure (expected x,y)")
+                    return 2
+                }
+                req.ops.push(AnnotateOp {
+                    kind: "measure"
+                    x: mx
+                    y: my
+                    color: cur_color.clone()
+                })
+                i += 2
+            } else if req.cmd == "prefs" {
+                if a == "hotkeys" { req.prefs_tab = 1 }
+                else if a == "uploading" { req.prefs_tab = 2 }
+                else if a == "advanced" { req.prefs_tab = 3 }
+                i += 1
+            } else {
+                req.target_path = a.clone()
+                i += 1
+            }
+        }
+
+        let payload = std.json.encode(req)
+        let bytes = std.bytes.of_str(payload)
+        provide { MacBridge } {
+            let code = MacBridge.run_cli(bytes.view_of())
+            if code == 0 { 0 } else { 1 }
+        }
+    }
+}

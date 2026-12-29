@@ -1,0 +1,139 @@
+namespace lancet
+
+test "settings json roundtrip and normalization" {
+    let s = default_settings("/Users/testuser")
+    assert(s.screenshots_folder == "/Users/testuser/Desktop")
+    assert(s.window_bg == "wallpaper")
+    assert(s.esc_copies_clipboard)
+    assert(s.hotkeys.fullscreen.key_code == 18)
+    assert(s.hotkeys.area.key_code == 19)
+    assert(s.hotkeys.active_window.key_code == 20)
+    assert(s.hotkeys.scrolling.key_code == 21)
+    assert(s.hotkeys.ocr_qr.key_code == 31)
+
+    let encoded = std.json.encode(s)
+    let decoded = std.json.decode<Settings>(encoded) catch { _ => {
+        assert(false)
+        default_settings("/Users/testuser")
+    } }
+    assert(decoded.screenshots_folder == "/Users/testuser/Desktop")
+    assert(decoded.scroll_max_height == 20000)
+
+    let broken = Settings {
+        window_bg: "bogus"
+        save_format: "gif"
+        scroll_max_height: 50
+        jpeg_quality: 10
+    }
+    normalize_settings(mut broken, "/Users/testuser")
+    assert(broken.window_bg == "wallpaper")
+    assert(broken.save_format == "auto")
+    assert(broken.scroll_max_height == 1000)
+    assert(broken.jpeg_quality == 40)
+}
+
+test "smart pixel measurement snaps to contrasting borders" {
+    // 20x10 RGBA image: white background, dark 1px border around inner box [4..15, 2..7]
+    let w: u32 = 20
+    let h: u32 = 10
+    let pixels = Vec.filled<u8>(20 * 10 * 4, 255)
+    // Paint dark border at x=3, x=16, y=1, y=8
+    for y in 0u64..10 {
+        let i1 = (y * 20 + 3) * 4
+        let i2 = (y * 20 + 16) * 4
+        pixels[i1] = 20
+        pixels[i1 + 1] = 20
+        pixels[i1 + 2] = 20
+        pixels[i2] = 20
+        pixels[i2 + 1] = 20
+        pixels[i2 + 2] = 20
+    }
+    for x in 0u64..20 {
+        let j1 = (1 * 20 + x) * 4
+        let j2 = (8 * 20 + x) * 4
+        pixels[j1] = 20
+        pixels[j1 + 1] = 20
+        pixels[j1 + 2] = 20
+        pixels[j2] = 20
+        pixels[j2 + 1] = 20
+        pixels[j2 + 2] = 20
+    }
+
+    let m = measure_edges(pixels.view_of(), w, h, 10, 5, 40)
+    assert(m.left == 4)
+    assert(m.right == 15)
+    assert(m.width == 12)
+    assert(m.top == 2)
+    assert(m.bottom == 7)
+    assert(m.height == 6)
+}
+
+test "hex color formatting" {
+    assert(format_hex_rgb(188, 123, 212) == "#BC7BD4")
+    assert(format_hex_rgb(0, 0, 0) == "#000000")
+    assert(format_hex_rgb(255, 255, 255) == "#FFFFFF")
+}
+
+test "auto png vs jpeg detection" {
+    // Solid flat UI image -> should stay PNG (false)
+    let flat = Vec.filled<u8>(64 * 64 * 4, 240)
+    assert(!should_use_jpeg(flat.view_of(), 64, 64))
+
+    // Transparent image -> always PNG (false)
+    let trans = Vec.filled<u8>(64 * 64 * 4, 120)
+    assert(!should_use_jpeg(trans.view_of(), 64, 64))
+
+    // Smooth photographic gradient -> JPEG (true)
+    let grad = Vec.filled<u8>(100 * 64 * 4, 255)
+    for y in 0u64..64 {
+        for x in 0u64..100 {
+            let idx = (y * 100 + x) * 4
+            grad[idx] = ((x * 2) % 256).to_u8()
+            grad[idx + 1] = ((x * 3 + y) % 256).to_u8()
+            grad[idx + 2] = ((y * 4 + x) % 256).to_u8()
+            grad[idx + 3] = 255
+        }
+    }
+    assert(should_use_jpeg(grad.view_of(), 100, 64))
+}
+
+test "scroll overlap stitching finds exact offset" {
+    let w: u32 = 40
+    let h: u32 = 120
+    let prev = Vec.filled<u8>(40 * 120 * 4, 255)
+    let curr = Vec.filled<u8>(40 * 120 * 4, 255)
+
+    // Create deterministic distinct row pattern across virtual height 170
+    // prev = rows [0..120], curr = rows [40..160] => overlap is 80 rows!
+    for y in 0u64..120 {
+        for x in 0u64..40 {
+            let pi = (y * 40 + x) * 4
+            prev[pi] = ((y * 7 + x * 3) % 251).to_u8()
+            prev[pi + 1] = ((y * 13 + x * 5) % 241).to_u8()
+            prev[pi + 2] = ((y * 19 + x * 11) % 233).to_u8()
+            prev[pi + 3] = 255
+
+            let vy = y + 40
+            let ci = (y * 40 + x) * 4
+            curr[ci] = ((vy * 7 + x * 3) % 251).to_u8()
+            curr[ci + 1] = ((vy * 13 + x * 5) % 241).to_u8()
+            curr[ci + 2] = ((vy * 19 + x * 11) % 233).to_u8()
+            curr[ci + 3] = 255
+        }
+    }
+
+    let ov = find_scroll_overlap(prev.view_of(), curr.view_of(), w, h, h)
+    assert(ov == 80)
+}
+
+test "escape state machine copies and closes when idle" {
+    let idle = DocumentState {}
+    assert(decide_escape(idle, true) == .CopyAndClose)
+    assert(decide_escape(idle, false) == .CloseOnly)
+
+    let typing = DocumentState { is_editing_text: true }
+    assert(decide_escape(typing, true) == .CancelActiveEdit)
+
+    let cropping = DocumentState { is_cropping: true }
+    assert(decide_escape(cropping, true) == .CancelActiveEdit)
+}
