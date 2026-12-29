@@ -141,9 +141,58 @@ pub fn should_use_jpeg(pixels: [u8], width: u32, height: u32) -> bool {
     smooth_grad * 100 > samples * 48
 }
 
-/// Finds the vertical pixel overlap between the bottom of `prev` and the top of `curr`
-/// for seamless scrolling screenshot stitching. Uses a two-pass coarse-to-fine scan
-/// (stride 4 then exact ±4 refinement) for 3-4x faster matching with exact 1px accuracy.
+/// The page didn't move between two frames: the end is reached. Up to one row in a hundred may differ,
+/// for a blinking cursor.
+priv fn stands_still(prev: [u8], curr: [u8], stride: u64, h: u64, from: u64, to: u64, step: u64) -> bool {
+    let changed: u64 = 0
+    let y: u64 = 0
+    while y < h {
+        let x = from
+        while x < to {
+            let i = y * stride + x * 4
+            if abs_diff_u8(prev[i], curr[i]) > 8 || abs_diff_u8(prev[i + 1], curr[i + 1]) > 8 || abs_diff_u8(prev[i + 2], curr[i + 2]) > 8 {
+                changed += 1
+                break
+            }
+            x += step
+        }
+        if changed * 100 > h { return false }
+        y += 1
+    }
+    true
+}
+
+/// Where in the frame to look for a match: the band with the most detail, because empty background fits
+/// anywhere. Starts below a sticky header and stays high enough to still be in the previous frame.
+priv fn busiest_band(curr: [u8], stride: u64, h: u64, band: u64, from: u64, to: u64, step: u64) -> u64 {
+    if h <= 160 { return 8 }
+    let best = h / 5
+    let most: u64 = 0
+    let top = h / 5
+    while top + band < h * 2 / 5 {
+        let detail: u64 = 0
+        let y = top
+        while y + 4 < top + band {
+            let x = from
+            while x < to {
+                let i = y * stride + x * 4
+                let below = i + stride * 4
+                if abs_diff_u8(curr[i], curr[below]) > 12 || abs_diff_u8(curr[i + 1], curr[below + 1]) > 12 { detail += 1 }
+                x += step
+            }
+            y += 4
+        }
+        if detail > most {
+            most = detail
+            best = top
+        }
+        top += band
+    }
+    best
+}
+
+/// How many rows at the bottom of `prev` are also at the top of `curr`: compares one detailed band of
+/// `curr` with every place it can have come from. 0 when nothing fits.
 pub fn find_scroll_overlap(prev: [u8], curr: [u8], width: u32, prev_h: u32, curr_h: u32) -> u32 {
     let w = width.to_u64()
     let ph = prev_h.to_u64()
@@ -152,93 +201,40 @@ pub fn find_scroll_overlap(prev: [u8], curr: [u8], width: u32, prev_h: u32, curr
     if prev.len() < w * ph * 4 || curr.len() < w * ch * 4 { return 0 }
 
     let stride = w * 4
-    let x_start = w / 10
-    let x_end = (w * 85) / 100
-    let x_step: u64 = if x_end - x_start > 96 { (x_end - x_start) / 96 } else { 1 }
+    let from = w / 10
+    let to = (w * 85) / 100
+    let step: u64 = if to - from > 96 { (to - from) / 96 } else { 1 }
+    if ph == ch && stands_still(prev, curr, stride, ph, from, to, step) { return prev_h }
 
-    let band_h: u64 = 24
-    let curr_anchor_y: u64 = if ch > 160 { ch / 5 } else { 8 }
-    if curr_anchor_y + band_h >= ch { return 0 }
-
-    let max_shift = if ph < ch { ph } else { ch }
-    let min_overlap: u64 = band_h + curr_anchor_y + 4
-    if max_shift <= min_overlap { return 0 }
-
-    let num_x = (x_end - x_start + x_step - 1) / x_step
-    let total_samples = num_x * (band_h / 2)
-    if total_samples == 0 { return 0 }
-
-    let best_overlap: u64 = 0
+    let band: u64 = 24
+    let top = busiest_band(curr, stride, ch, band, from, to, step)
+    let best: u64 = 0
     let best_err: u64 = std.u64.MAX
-
-    // Pass 1: Coarse scan every 4 rows
-    let ov = min_overlap
-    while ov < max_shift {
-        let prev_base_y = ph - ov + curr_anchor_y
-        if prev_base_y + band_h <= ph {
-            let err: u64 = 0
-            let dy: u64 = 0
-            while dy < band_h {
-                let py = (prev_base_y + dy) * stride
-                let cy = (curr_anchor_y + dy) * stride
-                let x = x_start
-                while x < x_end {
-                    let pi = py + x * 4
-                    let ci = cy + x * 4
-                    err += abs_diff_u8(prev[pi], curr[ci]).to_u64()
-                    err += abs_diff_u8(prev[pi + 1], curr[ci + 1]).to_u64()
-                    err += abs_diff_u8(prev[pi + 2], curr[ci + 2]).to_u64()
-                    x += x_step
-                }
-                if err >= best_err { break }
-                dy += 2
+    // With `ov` rows in common, the band sits at `ph - ov + top` in the previous frame.
+    for ov in top + band..std.num.min(ph, ch) {
+        let err: u64 = 0
+        for dy in 0..band {
+            let p = (ph - ov + top + dy) * stride
+            let c = (top + dy) * stride
+            let x = from * 4
+            while x < to * 4 {
+                err += abs_diff_u8(prev[p + x], curr[c + x]).to_u64()
+                err += abs_diff_u8(prev[p + x + 1], curr[c + x + 1]).to_u64()
+                err += abs_diff_u8(prev[p + x + 2], curr[c + x + 2]).to_u64()
+                x += step * 4
             }
-            if err < best_err {
-                best_err = err
-                best_overlap = ov
-                if err == 0 { break }
-            }
+            if err >= best_err { break }
         }
-        ov += 4
-    }
-
-    // Pass 2: Exact 1px refinement around coarse winner (and tail)
-    let lo = if best_overlap > min_overlap + 4 { best_overlap - 4 } else { min_overlap }
-    let hi = if best_overlap + 5 < max_shift { best_overlap + 5 } else { max_shift }
-    let rov = lo
-    while rov < hi {
-        let prev_base_y = ph - rov + curr_anchor_y
-        if prev_base_y + band_h <= ph {
-            let err: u64 = 0
-            let dy: u64 = 0
-            while dy < band_h {
-                let py = (prev_base_y + dy) * stride
-                let cy = (curr_anchor_y + dy) * stride
-                let x = x_start
-                while x < x_end {
-                    let pi = py + x * 4
-                    let ci = cy + x * 4
-                    err += abs_diff_u8(prev[pi], curr[ci]).to_u64()
-                    err += abs_diff_u8(prev[pi + 1], curr[ci + 1]).to_u64()
-                    err += abs_diff_u8(prev[pi + 2], curr[ci + 2]).to_u64()
-                    x += x_step
-                }
-                if err >= best_err { break }
-                dy += 2
-            }
-            if err < best_err {
-                best_err = err
-                best_overlap = rov
-                if err == 0 { break }
-            }
+        if err < best_err {
+            best_err = err
+            best = ov
+            if err == 0 { break }
         }
-        rov += 1
     }
-
-    if best_err > total_samples * 12 {
-        return 0
-    }
-    best_overlap.to_u32()
+    // More than 4 per colour channel off is no match.
+    let samples = (to - from + step - 1) / step * band
+    if best_err > samples * 12 { return 0 }
+    best.to_u32()
 }
 
 /// Pure Blood pixelation filter over an RGBA buffer rectangle (in-place).

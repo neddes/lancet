@@ -126,6 +126,35 @@ test "scroll overlap stitching finds exact offset" {
     assert(ov == 80)
 }
 
+/// A white page, 300 wide, with a line of "text" every 90 rows, as seen from `top`.
+priv fn sparse_page(top: u64, h: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(300 * h * 4, 255)
+    for y in 0u64..h {
+        let line = (y + top) / 90
+        if (y + top) % 90 < 12 {
+            for x in 0u64..300 {
+                if (x / 5 * 7919 + line * 104729 + (y + top) % 90 * 31) % 7 < 3 {
+                    let i = (y * 300 + x) * 4
+                    out[i] = 20
+                    out[i + 1] = 20
+                    out[i + 2] = 20
+                }
+            }
+        }
+    }
+    out
+}
+test "scroll overlap is not fooled by empty background" {
+    for shift in [100u64, 131, 180, 222] {
+        let ov = find_scroll_overlap(sparse_page(35, 400).view_of(), sparse_page(35 + shift, 400).view_of(), 300, 400, 400)
+        assert(ov.to_u64() == 400 - shift)
+    }
+}
+test "scroll overlap sees when the page stopped" {
+    let page = sparse_page(35, 400)
+    assert(find_scroll_overlap(page.view_of(), page.view_of(), 300, 400, 400) == 400)
+}
+
 test "escape state machine copies and closes when idle" {
     let idle = DocumentState {}
     assert(decide_escape(idle, true) == .CopyAndClose)
