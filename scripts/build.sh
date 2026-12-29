@@ -152,7 +152,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 
 plutil -lint -s "$APP/Contents/Info.plist"
-codesign --force --deep --sign - "$APP"
+# A stable identity keeps the Screen Recording permission across rebuilds.
+# Set LANCET_SIGN_ID, or put the identity in .signing-identity (gitignored).
+SIGN_ID="${LANCET_SIGN_ID:-$(cat "$ROOT/.signing-identity" 2>/dev/null || true)}"
+codesign --force --deep --sign "${SIGN_ID:--}" "$APP"
 mkdir -p "$HOME/bin"
 ln -sfn "$APP/Contents/MacOS/lancet" "$HOME/bin/lancet"
 echo "==> Built $APP (CLI linked at $HOME/bin/lancet)"

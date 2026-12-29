@@ -7,3 +7,4 @@ build/
 /design-concepts/
 *.stage
 *.publish.lock
+.signing-identity
