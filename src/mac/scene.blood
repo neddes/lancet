@@ -150,7 +150,7 @@ priv fn draw_arrow(m: Mark) needs { Mac } {
         arrow_head(m.to, a, len, wide)
     } else {
         let a = std.f64.atan2(dy, dx)
-        let back = a + std.math.PI
+        let back = a + std.f64.PI
         let start = if m.style == 2 { short_of(m.from, back, len) } else { m.from }
         let end = short_of(m.to, a, len)
         move_to(shaft, start.x, start.y)

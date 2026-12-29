@@ -95,7 +95,7 @@ pub fn scroll_at(p: Pt, points: f64) needs { Mac } {
 
 // ---- The interactive session ----
 
-priv fn save_reel(s: u64, r: Reel) needs { Mac } {
+pub fn save_reel(s: u64, r: Reel) needs { Mac } {
     set_prop(s, c"lcAll", r.all)
     set_prop(s, c"lcFrame", r.frame)
     set_word(s, c"lcWide", r.w)
@@ -103,7 +103,7 @@ priv fn save_reel(s: u64, r: Reel) needs { Mac } {
     set_word(s, c"lcTotal", r.total)
     set_word(s, c"lcStalls", r.stalls)
 }
-priv fn load_reel(s: u64) -> Reel needs { Mac } {
+pub fn load_reel(s: u64) -> Reel needs { Mac } {
     Reel {
         w: prop(s, c"lcWide")
         last_h: prop(s, c"lcLastHigh")

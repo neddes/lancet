@@ -500,7 +500,7 @@ pub fn install_classes() needs { Mac } {
     install_capture_classes()
 }
 
-pub fn run_app() -> i32 needs { Mac } {
+pub fn run_app() needs { Mac } {
     let pool = Mac.pool_push()
     let a = app()
     install_classes()
@@ -509,5 +509,4 @@ pub fn run_app() -> i32 needs { Mac } {
     call1(a, c"setDelegate:", d)
     call(a, c"run")
     Mac.pool_pop(pool)
-    0
 }

@@ -1,10 +1,5 @@
 namespace lancet
 
-extern service MacBridge {
-    fn run_app() -> i32 = "bs_mac_run_app"
-    fn run_cli(req_json: [u8]) -> i32 = "bs_mac_run_cli"
-}
-
 @derive(std.Json)
 priv struct AnnotateOp {
     pub kind: str = ""
@@ -179,9 +174,8 @@ pub fn main() -> u8 {
         let settings = load_settings()
         let args = std.os.args()
         if args.is_empty() {
-            provide { MacBridge } {
-                return if MacBridge.run_app() == 0 { 0 } else { 1 }
-            }
+            provide { Mac } { run_app() }
+            return 0
         }
 
         let cmd = canonical_cmd(args[0])
@@ -491,10 +485,6 @@ pub fn main() -> u8 {
             }
         }
 
-        let bytes = std.bytes.of_str(payload)
-        provide { MacBridge } {
-            let code = MacBridge.run_cli(bytes.view_of())
-            if code == 0 { 0 } else { 1 }
-        }
+        provide { Mac } { run_cli(req) }
     }
 }

@@ -196,6 +196,44 @@ pub extern service Mac {
     @c_symbol("lc_yes") fn yes_cb() -> std.ffi.CFn<fn(u64, u64) -> bool>
     @c_symbol("lc_tint") fn tint_cb() -> std.ffi.CFn<fn(u64, Rect) -> bool>
     @c_symbol("lc_badge") fn badge_cb() -> std.ffi.CFn<fn(u64, Rect) -> bool>
+
+    @c_symbol("lc_pill_draw") fn pill_draw_cb() -> std.ffi.CFn<fn(u64, u64, Rect) -> ()>
+    @c_symbol("lc_pill_show") fn pill_show_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_pill_fade") fn pill_fade_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("lc_pill_gone") fn pill_gone_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_hotkey") fn hotkey_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("lc_hotkey_run") fn hotkey_run_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_menu_icon") fn menu_icon_cb() -> std.ffi.CFn<fn(u64, Rect) -> bool>
+    @c_symbol("lc_menu_fill") fn menu_fill_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_app_action") fn app_action_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_app_start") fn app_start_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_app_stop") fn app_stop_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_serve") fn serve_cb() -> std.ffi.CFn<fn(u64) -> ()>
+
+    @c_symbol("lc_screen_content") fn screen_content_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_screen_image") fn screen_image_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_screen_done") fn screen_done_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_window_image") fn window_image_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_window_done") fn window_done_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_active_window") fn active_window_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_capture_failed") fn capture_failed_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_pick_content") fn pick_content_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_overlay_draw") fn overlay_draw_cb() -> std.ffi.CFn<fn(u64, u64, Rect) -> ()>
+    @c_symbol("lc_overlay_track") fn overlay_track_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("lc_overlay_key") fn overlay_key_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_overlay_mouse") fn overlay_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_scroll_key") fn scroll_key_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("lc_scroll_stop") fn scroll_stop_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_scroll_tick") fn scroll_tick_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_read") fn read_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_read_done") fn read_done_cb() -> std.ffi.CFn<fn(u64) -> ()>
+
+    @c_symbol("lc_answer") fn answer_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_copy_image") fn copy_image_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_copy_text") fn copy_text_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_pick_for_caller") fn pick_for_caller_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_show_editor") fn show_editor_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_show_prefs") fn show_prefs_cb() -> std.ffi.CFn<fn(u64) -> ()>
 }
 
 pub fn cls(name: std.ffi.CStr) -> u64 needs { Mac } { Mac.objc_cls(name) }

@@ -1,9 +1,5 @@
 namespace lancet
 
-extern service MacDaemonBridge {
-    fn handle_daemon_cli(req_json: [u8], mut out: [u8], mut out_len: u64) -> i32 = "bs_mac_handle_daemon_cli"
-}
-
 pub fn ipc_socket_path(home: str) -> str {
     std.path.join(settings_dir(home), "lancet.sock")
 }
@@ -64,39 +60,50 @@ pub fn ipc_try_call(req_json: str) -> Option<(u8, str)> needs { std.sys.Env, std
     ipc_try_call_at(ipc_socket_path(home), req_json)
 }
 
-/// Accept and serve a single Unix socket IPC request using `handler`.
-pub fn ipc_accept_once(
-    listener: std.os.Fd,
-    handler: ([u8]) -> (u8, Vec<u8>),
-) -> bool needs { std.sys.Unix, std.sys.Net } {
-    let peer = std.sys.Unix.accept(listener) catch {
-        std.sys.IoError { .. } => return false
-    }
+/// The next request and the connection to answer it on. `.Skip` when the caller hung up halfway.
+pub linear enum IpcCall { Request(std.os.Fd, Vec<u8>), Skip, Closed }
 
+pub fn ipc_next(listener: std.os.Fd) -> IpcCall needs { std.sys.Unix, std.sys.Net } {
+    let peer = std.sys.Unix.accept(listener) catch {
+        std.sys.IoError { .. } => return .Closed
+    }
     let req = std.bytes.Bytes.with_capacity(2048)
     while true {
         let n = std.sys.Net.recv(peer, mut req) catch {
             std.sys.IoError { .. } => {
                 std.sys.Net.close_quiet(move peer)
-                return true
+                return .Skip
             }
         }
         if n == 0 { break }
         if req.len() > 1024 * 1024 { break }
     }
+    .Request(move peer, std.bytes.Bytes.into_vec(move req))
+}
 
-    let (code, body) = handler(req.view_of())
+/// One byte of exit code, then the text.
+pub fn ipc_answer(move peer: std.os.Fd, code: u8, body: [u8]) needs { std.sys.Net } {
     let wire = std.bytes.Bytes.with_capacity(1 + body.len())
     wire.push_byte(code)
-    wire.push_bytes(body.view_of())
-    std.sys.Net.send(peer, wire.view_of()) catch {
-        std.sys.IoError { .. } => {
-            std.sys.Net.close_quiet(move peer)
-            return true
+    wire.push_bytes(body)
+    let _ = try_send_all(peer, wire.view_of())
+    std.sys.Net.close_quiet(move peer)
+}
+
+/// Accept and serve a single Unix socket IPC request using `handler`.
+pub fn ipc_accept_once(
+    listener: std.os.Fd,
+    handler: ([u8]) -> (u8, Vec<u8>),
+) -> bool needs { std.sys.Unix, std.sys.Net } {
+    match ipc_next(listener) {
+        .Closed => false
+        .Skip => true
+        .Request(peer, req) => {
+            let (code, body) = handler(req.view_of())
+            ipc_answer(move peer, code, body.view_of())
+            true
         }
     }
-    std.sys.Net.close_quiet(move peer)
-    true
 }
 
 priv fn try_remove_file(path: str) -> bool needs { std.sys.Fs } {
@@ -144,36 +151,16 @@ pub fn bs_core_ipc_serve() -> i32 {
             return 0
         }
 
-        // Reusable 512 KB response buffer for daemon CLI stdout/JSON output
-        let resp_buf = Vec.filled<u8>(524288, 0)
-        provide { MacDaemonBridge } {
-            while true {
-                let peer = std.sys.Unix.accept(listener) catch {
-                    std.sys.IoError { .. } => break
-                }
-                let req = std.bytes.Bytes.with_capacity(2048)
-                while true {
-                    let n = std.sys.Net.recv(peer, mut req) catch {
-                        std.sys.IoError { .. } => break
+        provide { Mac } {
+            loop {
+                match ipc_next(listener) {
+                    .Closed => break
+                    .Skip => {}
+                    .Request(peer, req) => {
+                        let (code, body) = answer_request(req.view_of())
+                        ipc_answer(move peer, code, body.view_of())
                     }
-                    if n == 0 { break }
-                    if req.len() > 1024 * 1024 { break }
                 }
-                let out_len: u64 = 0
-                let rc = MacDaemonBridge.handle_daemon_cli(
-                    req.view_of(),
-                    mut resp_buf.items.slice_mut(0, resp_buf.len()),
-                    mut out_len,
-                )
-                let code: u8 = if rc == 0 { 0 } else { 1 }
-                let clamped = if out_len > resp_buf.len() { resp_buf.len() } else { out_len }
-                let wire = std.bytes.Bytes.with_capacity(1 + clamped)
-                wire.push_byte(code)
-                if clamped > 0 {
-                    wire.push_bytes(resp_buf.items.slice_mut(0, clamped))
-                }
-                let _ = try_send_all(peer, wire.view_of())
-                std.sys.Net.close_quiet(move peer)
             }
         }
         std.sys.Net.close_quiet(move listener)

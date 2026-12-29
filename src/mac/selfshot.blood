@@ -1,0 +1,166 @@
+namespace lancet
+
+// `lancet self-shot`: opens Lancet's own windows on the live desktop and photographs the scene, for
+// the README and the website. The windows are drawn straight from their views, so no permission is
+// needed for those.
+
+/// Lets the run loop turn for a while.
+pub fn pump(seconds: f64) needs { Mac } {
+    let until = Mac.d1(cls(c"NSDate"), sel(c"dateWithTimeIntervalSinceNow:"), seconds)
+    call1(msg(cls(c"NSRunLoop"), c"currentRunLoop"), c"runUntilDate:", until)
+}
+
+/// Draws a window, title bar included, into `r` of the current context.
+priv fn draw_window(win: u64, r: Rect, radius: f64, scale: f64, shaded: bool) needs { Mac } {
+    let inside = msg(win, c"contentView")
+    let whole = msg(inside, c"superview")
+    let v = if whole != 0 { whole } else { inside }
+    let b = if v == 0 { Rect {} } else { bounds(v) }
+    if b.w <= 0.0 || b.h <= 0.0 { return }
+    call(v, c"layoutSubtreeIfNeeded")
+    call(v, c"displayIfNeeded")
+    let rep = bitmap(px(b.w, scale), px(b.h, scale), pt(b.w, b.h))
+    let _ = Mac.r1m1(v, sel(c"cacheDisplayInRect:toBitmapImageRep:"), b, rep)
+    if shaded {
+        save_state()
+        shadow(0.52, 32.0, -12.0)
+        fill_round(r, radius, white(0.12, 1.0))
+        restore_state()
+    }
+    save_state()
+    clip_to(round_rect(r, radius))
+    call_rect(rep, c"drawInRect:", r)
+    restore_state()
+    stroke_with(white(1.0, 0.14))
+    let hair = round_rect(r.inset(0.5, 0.5), radius)
+    width(hair, 1.0)
+    stroke(hair)
+}
+
+priv fn window_alone(win: u64, scale: f64) -> u64 needs { Mac } {
+    let f = rect_of(win, c"frame")
+    let size = pt(f.w, f.h)
+    let rep = bitmap(px(f.w, scale), px(f.h, scale), size)
+    draw_into(rep, false)
+    draw_window(win, rect(0.0, 0.0, f.w, f.h), 12.0, scale, false)
+    restore_state()
+    image_of(rep, size)
+}
+
+/// The pill under the menu-bar icon, drawn where the icon would be.
+priv fn draw_status(screen: Pt, text: str) needs { Mac } {
+    let t = ns(text)
+    let s = measure(t, status_style())
+    let w = std.f64.ceil(s.x) + 34.0
+    let h = 25.0
+    let r = rect(screen.x - 214.0 - w * 0.5, screen.y - 26.0 - h - 5.0, w, h)
+    save_state()
+    shadow(0.42, 12.0, -4.0)
+    fill_round(r, h * 0.5, rgb(0.115, 0.115, 0.132, 0.96))
+    restore_state()
+    stroke_with(white(1.0, 0.18))
+    let edge = round_rect(r.inset(0.5, 0.5), h * 0.5)
+    width(edge, 0.85)
+    stroke(edge)
+    fill_oval(rect(r.x + 10.5, r.y + std.f64.floor((h - 7.0) * 0.5), 7.0, 7.0), status_color(text))
+    draw_text(t, r.x + 22.5, r.y + std.f64.floor((h - s.y) * 0.5) + 0.5, status_style())
+}
+
+/// The live desktop with `windows` drawn on top.
+priv fn desktop_with(windows: [u64], scale: f64, status: str) -> u64 needs { Mac } {
+    let screen = if main_screen() != 0 { main_screen() } else { first(screens()) }
+    let f = if screen == 0 { rect(0.0, 0.0, 1512.0, 982.0) } else { rect_of(screen, c"frame") }
+    let all = rect(0.0, 0.0, f.w, f.h)
+    let size = pt(f.w, f.h)
+    let content = on_screen()
+    let d = first(msg(content.got, c"displays"))
+    let live = if d == 0 { 0 } else { take_display(d, own_windows(content.got), scale).got }
+
+    let rep = bitmap(px(f.w, scale), px(f.h, scale), size)
+    draw_into(rep, true)
+    if live != 0 {
+        draw_image(image_from_cg_sized(live, size), all, Rect {}, COPY)
+    } else {
+        let paper = wallpaper_image(screen)
+        if paper != 0 { draw_cover(paper, all) }
+    }
+    for w in windows {
+        if w == 0 || !flag(w, c"isVisible") { continue }
+        draw_window(w, rect_of(w, c"frame").offset(-f.x, -f.y), 13.0, scale, true)
+    }
+    if !status.is_empty() { draw_status(size, status) }
+    restore_state()
+    image_of(rep, size)
+}
+
+priv fn raise(win: u64, level: u64) needs { Mac } {
+    if win == 0 { return }
+    call1(win, c"setLevel:", level)
+    call1(win, c"setCollectionBehavior:", 257)
+    call(win, c"orderFrontRegardless")
+    call1(win, c"makeKeyAndOrderFront:", 0)
+}
+
+/// The frontmost app window on the wallpaper, or 0.
+priv fn live_subject(scale: f64) -> u64 needs { Mac } {
+    let all = msg(on_screen().got, c"windows")
+    let me = Mac.getpid()
+    for i in 0..count(all) {
+        let w = at(all, i)
+        let f = rect_of(w, c"frame")
+        if owner_pid(w) == me || !is_normal_window(w, 200.0) || f.w < 300.0 { continue }
+        let shot = take(window_filter(w), pt(f.w, f.h), scale, true)
+        return compose_window(shot.got, scale, main_screen())
+    }
+    0
+}
+
+@derive(std.Json)
+priv struct FilesReply { pub ok: bool = true, pub files: Vec<str> = [] }
+
+pub fn self_shot(req: CliRequest) -> Reply needs { Mac } {
+    let dir = if req.target_path.is_empty() { "/tmp/lancet-shots" } else { req.target_path.clone() }
+    make_dirs(dir)
+    call1(app(), c"setActivationPolicy:", 0)
+    call1(app(), c"activateIgnoringOtherApps:", 1)
+    let scale = screen_scale()
+    let subject = live_subject(scale)
+    let files: Vec<str> = []
+
+    show_prefs(0)
+    let prefs = prefs_window()
+    raise(prefs, 3)
+    pump(0.40)
+    files.push(save_image(desktop_with([prefs], scale, "Copied"), scale, std.path.join(dir, "03-full-prefs-general.png")))
+    if subject == 0 { subject = compose_window(cg_of(window_alone(prefs, scale)), scale, main_screen()) }
+
+    show_prefs(1)
+    raise(prefs, 3)
+    pump(0.35)
+    files.push(save_image(desktop_with([prefs], scale, ""), scale, std.path.join(dir, "04-full-prefs-hotkeys.png")))
+    hide(prefs)
+    pump(0.15)
+
+    open_editor(subject, scale)
+    demo_marks()
+    let editor = last_editor_window()
+    raise(editor, 3)
+    pump(0.40)
+    files.push(save_image(desktop_with([editor], scale, "Taken"), scale, std.path.join(dir, "01-full-editor.png")))
+
+    open_palette_anywhere()
+    let palette = palette_window()
+    raise(palette, 6)
+    pump(0.40)
+    files.push(save_image(desktop_with([editor, palette], scale, ""), scale, std.path.join(dir, "02-full-palette.png")))
+    if palette != 0 { hide(palette) }
+    hide(editor)
+
+    let saved: Vec<str> = []
+    for f in files { if !f.is_empty() { saved.push(f.clone()) } }
+    let code: u8 = if saved.is_empty() { 1 } else { 0 }
+    if req.json_out { return Reply { code, text: json_reply(FilesReply { files: saved }) } }
+    let out = ""
+    for f in saved { out.push("$f\n") }
+    Reply { code, text: out }
+}

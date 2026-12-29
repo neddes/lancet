@@ -89,7 +89,7 @@ priv fn fresh_path(folder: str, jpeg: bool) -> str needs { Mac } {
     let stamp = text_of(msg1(f, c"stringFromDate:", msg(cls(c"NSDate"), c"date")))
     let ext = if jpeg { "jpg" } else { "png" }
     let out = std.path.join(dir, "Lancet $stamp.$ext")
-    let n = 2
+    let n: u64 = 2
     while flag1(file_manager(), c"fileExistsAtPath:", ns(out)) {
         out = std.path.join(dir, "Lancet $stamp ($n).$ext")
         n += 1

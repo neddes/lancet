@@ -5,22 +5,13 @@ Package {
     toolchain: "0.0.26"
     ffi: Ffi {
         symbols: [
-            "bs_mac_*", "bs_core_*", "lc_*",
+            "bs_core_*", "lc_*",
             "objc_*", "sel_registerName", "class_*", "NS*", "CG*", "CFRelease", "dispatch_*",
             "GetApplicationEventTarget", "InstallEventHandler", "GetEventParameter",
             "RegisterEventHotKey", "UnregisterEventHotKey",
             "calloc", "free", "memcpy", "strlen", "dlsym", "getpid", "arc4random"
         ]
         macos: Link {
-            c_sources: [
-                "macos/bs_app.m",
-                "macos/bs_capture.m",
-                "macos/bs_editor.m",
-                "macos/bs_prefs.m",
-                "macos/bs_cli.m"
-            ]
-            include_dirs: ["macos"]
-            c_flags: ["-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-deprecated-declarations"]
             frameworks: [
                 "Cocoa",
                 "Carbon",

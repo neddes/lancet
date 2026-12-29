@@ -26,18 +26,22 @@ priv fn settings_box() -> u64 needs { Mac } {
 /// A copy of the current settings.
 pub fn cfg() -> Settings needs { Mac } {
     let b = settings_box()
-    while true {
-        if std.hot.try_with_box<Settings, Settings>(b) { s => s.clone() } is .Some(s) { return s.clone() }
+    loop {
+        let got = std.hot.try_with_box<Settings, Settings>(b) { s => s.clone() }
+        if got is .Some(s) { return s.clone() }
     }
 }
 
 /// Changes the settings in memory only.
 pub fn edit_cfg(f: (mut Settings) -> () from { f }) needs { Mac } {
     let b = settings_box()
-    while std.hot.try_with_box_mut<Settings, bool>(b) { s =>
-        f(mut s)
-        true
-    } is .None {}
+    loop {
+        let done = std.hot.try_with_box_mut<Settings, bool>(b) { s =>
+            f(mut s)
+            true
+        }
+        if done is .Some(_) { return }
+    }
 }
 
 /// Writes the settings to disk and applies the shortcuts.
