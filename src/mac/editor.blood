@@ -175,23 +175,24 @@ priv fn build_foot(e: u64, root: u64, b: Rect) needs { Mac } {
     set_prop(e, c"lcHex", label(foot, lit(c"#7256DB"), rect(38.0, 12.0, 66.0, 16.0), mono(12.0, MEDIUM), white(0.82, 1.0)))
     let _ = keycap(foot, c"Tab", 106.0, 9.5)
     let _ = block_view(foot, rect(150.0, 12.0, 1.0, 16.0), white(1.0, 0.12))
-    let _ = hit_area(foot, rect(162.0, 7.0, 138.0, 26.0), e, c"actShowResizePopover:")
     symbol_view(foot, rect(162.0, 13.0, 14.0, 14.0), c"viewfinder", 12.0, REGULAR, white(0.58, 1.0))
     set_prop(e, c"lcSize", label(foot, lit(c""), rect(182.0, 12.0, 120.0, 16.0), digits(12.0, REGULAR), white(0.78, 1.0)))
+    // Buttons go on last: a label above them would swallow the click.
+    let _ = hit_area(foot, rect(162.0, 7.0, 138.0, 26.0), e, c"actShowResizePopover:")
 
     // Zoom, and the way out.
     let right = view_new(c"NSView", rect(b.w - 266.0, 0.0, 254.0, FOOT))
     stretch(right, STICK_RIGHT)
     icon_button(e, right, c"minus", c"Zoom Out (⌘-)", c"actZoomOut:", rect(0.0, 8.0, 24.0, 24.0))
-    let _ = hit_area(right, rect(24.0, 8.0, 46.0, 24.0), e, c"actToggleZoom:")
     let zoom = label(right, lit(c""), rect(24.0, 12.0, 46.0, 16.0), digits(12.0, MEDIUM), white(0.84, 1.0))
     align(zoom, 1)
     set_prop(e, c"lcZoom", zoom)
+    let _ = hit_area(right, rect(24.0, 8.0, 46.0, 24.0), e, c"actToggleZoom:")
     icon_button(e, right, c"plus", c"Zoom In (⌘+)", c"actZoomIn:", rect(70.0, 8.0, 24.0, 24.0))
     let _ = block_view(right, rect(102.0, 12.0, 1.0, 16.0), white(1.0, 0.12))
-    let _ = hit_area(right, rect(112.0, 6.0, 138.0, 28.0), e, c"actEscCopyClose:")
     let _ = keycap(right, c"ESC", 114.0, 9.5)
     let _ = label(right, lit(c"Copy & Close"), rect(156.0, 12.0, 92.0, 16.0), font(12.0, MEDIUM), white(0.84, 1.0))
+    let _ = hit_area(right, rect(112.0, 6.0, 138.0, 28.0), e, c"actEscCopyClose:")
     add(foot, right)
 }
 
