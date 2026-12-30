@@ -307,6 +307,18 @@ test "every documented option is accepted" {
     assert(refusal("ocr --rect 1,1,50,50 --copy --json").is_empty() && refusal("prefs hotkeys").is_empty())
 }
 
+test "a spotlight takes a shape, a darkness and a border" {
+    let line = "annotate a.png --style oval --dim 80 --border 3 --color #00AAFF --spotlight 1,2,3,4 --border 0 --spotlight 1,2,3,4"
+    let r = read_request(line.split(" ")) catch { Usage { .. } => CliRequest {} }
+    assert(r.ops.len() == 2 && r.ops[0].style == "oval" && r.ops[0].dim == 80.0 && r.ops[0].border == 3.0 && r.ops[1].border == 0.0)
+    assert(refusal("annotate a.png --dim 101 --spotlight 1,2,3,4").contains("0 to 100"))
+    assert(refusal("annotate a.png --border -1 --spotlight 1,2,3,4").contains("below 0"))
+    let counter: i32 = 1
+    let ops = read_ops("[{\"kind\":\"spotlight\",\"x\":1,\"y\":1,\"w\":9,\"h\":9,\"border\":2,\"dim\":30}]", mut counter) catch { Usage { .. } => [] }
+    assert(ops.len() == 1 && ops[0].border == 2.0 && ops[0].dim == 30.0)
+    assert(ops_refusal("[{\"kind\":\"spotlight\",\"x\":1,\"y\":1,\"w\":9,\"h\":9,\"dim\":130}]").contains("0 to 100"))
+}
+
 priv fn ops_refusal(json: str) -> str {
     let counter: i32 = 1
     let _ = read_ops(json, mut counter) catch { Usage { why } => return why }

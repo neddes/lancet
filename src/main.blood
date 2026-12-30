@@ -49,7 +49,8 @@ priv fn print_usage() -> u8 needs { std.sys.Stdio } {
         Annotate / Edit Flags (points from the top left, not pixels; repeatable in order):
           --color <#RRGGBB>       Active ink color for following ops (default #FF564C)
           --stroke <PX>           Stroke / font size for following ops (default 4)
-          --style <STYLE>         curved|straight|double (arrow), badge|plain (text), filled|outline (rect, oval)
+          --style <STYLE>         curved|straight|double (arrow), badge|plain (text), filled|outline (rect, oval),
+                                  oval (spotlight)
           --highlight x,y,w,h     Translucent multiply-blended highlight band (default #FFD83D)
           --arrow x1,y1,x2,y2     Draw arrow from (x1,y1) to (x2,y2)
           --text x,y,LABEL        Draw a text badge or plain text with its top left corner at (x,y)
@@ -61,6 +62,8 @@ priv fn print_usage() -> u8 needs { std.sys.Stdio } {
           --pixelate x,y,w,h      Blood native mosaic pixelate redaction
           --erase x,y,w,h         Smart background-fill erase
           --spotlight x,y,w,h     Dim everything outside region
+          --border <PX>           Border around following spotlights, in the active color (default 0: none)
+          --dim <0..100>          How dark following spotlights make the rest, in percent (default 54)
           --magnifier x,y,DIAM    Circular zoom loupe centered at (x,y)
           --measure x,y           Blood smart edge-snapping pixel ruler at (x,y)
           --crop x,y,w,h          Crop image
@@ -69,7 +72,8 @@ priv fn print_usage() -> u8 needs { std.sys.Stdio } {
           --ops <JSON_ARRAY>      Marks as JSON: [{"kind":"rect","x":10,"y":10,"w":80,"h":40,"color":"#FF564C"}]
                                   kind: highlight blur pixelate erase spotlight rect oval (x,y,w,h),
                                   arrow line (x,y,x2,y2), text (x,y,text), counter (x,y[,counter]),
-                                  magnifier (x,y,w), measure (x,y). Optional: color, stroke, style
+                                  magnifier (x,y,w), measure (x,y). Optional: color, stroke, style;
+                                  border and dim (spotlight)
         """
     write_stdout(text)
 }

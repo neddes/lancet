@@ -17,6 +17,9 @@ pub struct AnnotateOp {
     pub stroke: f64 = 4.0
     pub style: str = ""
     pub counter: i32 = 0
+    /// Spotlight: the width of its border, 0 for none, and how dark the rest gets in percent.
+    pub border: f64 = 0.0
+    pub dim: f64 = 54.0
 }
 
 @derive(std.Json)
@@ -74,8 +77,8 @@ priv const KINDS: [str; 13] = [
     "highlight", "blur", "pixelate", "erase", "spotlight", "rect", "oval", "arrow", "line", "text", "counter",
     "magnifier", "measure",
 ]
-priv const OP_KEYS: [str; 12] = ["kind", "x", "y", "x2", "y2", "w", "h", "text", "color", "stroke", "style", "counter"]
-priv const STYLES: [str; 7] = ["curved", "straight", "double", "badge", "plain", "filled", "outline"]
+priv const OP_KEYS: [str; 14] = ["kind", "x", "y", "x2", "y2", "w", "h", "text", "color", "stroke", "style", "counter", "border", "dim"]
+priv const STYLES: [str; 8] = ["curved", "straight", "double", "badge", "plain", "filled", "outline", "oval"]
 priv const BACKGROUNDS: [str; 4] = ["wallpaper", "transparent", "solid", "trim"]
 priv const BACKDROPS: [str; 3] = ["wallpaper", "gradient", "solid"]
 priv const TABS: [str; 4] = ["general", "hotkeys", "uploading", "advanced"]
@@ -164,7 +167,11 @@ priv fn op_from(v: std.json.Value, at: str, mut counter: i32) -> AnnotateOp fail
         stroke: op_number(v, "stroke", at)? ?? 4.0
         style: std.text.lower(op_word(v, "style", at)?)
         text: op_word(v, "text", at)?
+        border: op_number(v, "border", at)? ?? 0.0
+        dim: op_number(v, "dim", at)? ?? 54.0
     }
+    if op.border < 0.0 { fail Usage { why: "$at: \"border\" can't be below 0" } }
+    if op.dim < 0.0 || op.dim > 100.0 { fail Usage { why: "$at: \"dim\" must be from 0 to 100" } }
     if op.stroke <= 0.0 { fail Usage { why: "$at: \"stroke\" must be above 0" } }
     if !op.color.is_empty() { let _ = color("\"color\" in $at", op.color)? }
     if !op.style.is_empty() { let _ = choose("\"style\" in $at", op.style, STYLES)? }
@@ -222,7 +229,7 @@ priv fn takers(flag: str) -> str {
         "--bg" => "fullscreen window"
         "--app" | "--title" | "--id" => "window scrolling"
         "--max-height" | "--speed" => "scrolling"
-        "--color" | "--stroke" | "--style" | "--ops" | "--crop" | "--resize" | "--backdrop" => "annotate"
+        "--color" | "--stroke" | "--style" | "--border" | "--dim" | "--ops" | "--crop" | "--resize" | "--backdrop" => "annotate"
         _ => if flag.starts_with("--") && one_of(KINDS, flag[2..flag.len()]) { "annotate" } else { "" }
     }
 }
@@ -240,10 +247,13 @@ priv fn take_word(mut req: CliRequest, word: str) fails { Usage } {
 }
 
 /// Colour, size and style for the marks that follow.
-priv struct Pen { pub color: str = "", pub stroke: f64 = 4.0, pub style: str = "", pub counter: i32 = 1 }
+priv struct Pen { pub color: str = "", pub stroke: f64 = 4.0, pub style: str = "", pub counter: i32 = 1, pub border: f64 = 0.0, pub dim: f64 = 54.0 }
 
 priv fn mark_for(kind: str, flag: str, v: str, mut pen: Pen) -> AnnotateOp fails { Usage } {
-    let op = AnnotateOp { kind: kind.clone(), color: pen.color.clone(), stroke: pen.stroke, style: pen.style.clone() }
+    let op = AnnotateOp {
+        kind: kind.clone(), color: pen.color.clone(), stroke: pen.stroke, style: pen.style.clone(),
+        border: pen.border, dim: pen.dim,
+    }
     let n: Vec<f64> = []
     if kind == "arrow" || kind == "line" {
         n = numbers(flag, v, 4, "x1,y1,x2,y2")?
@@ -320,6 +330,11 @@ pub fn read_request(args: [str]) -> CliRequest fails { Usage } {
                 pen.stroke = numbers(a, v, 1, "a number")?[0]
                 if pen.stroke <= 0.0 { fail Usage { why: "invalid --stroke '$v' (must be above 0)" } }
             }
+            "--border" => {
+                pen.border = numbers(a, v, 1, "a number")?[0]
+                if pen.border < 0.0 { fail Usage { why: "invalid --border '$v' (can't be below 0)" } }
+            }
+            "--dim" => pen.dim = whole(a, v, 0, 100)?.to_f64()
             "--style" => pen.style = choose(a, v, STYLES)?
             "--backdrop" => req.backdrop = choose(a, v, BACKDROPS)?
             "--ops" => for op in read_ops(v, mut pen.counter)? { req.ops.push(op.clone()) }

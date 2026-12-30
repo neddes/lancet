@@ -14,8 +14,11 @@ pub struct Mark {
     pub text: str = ""
     /// Filled shape, or text on a badge.
     pub filled: bool = true
-    /// Arrow: 0 straight, 1 curved, 2 double. Blur: 0 blur, 1 pixelate, 2 erase.
+    /// Arrow: 0 straight, 1 curved, 2 double. Blur: 0 blur, 1 pixelate, 2 erase. Spotlight: 0 rectangle, 1 oval.
     pub style: u64 = 0
+    /// Spotlight: how dark the rest gets, from 0 to 1, and whether it has a border.
+    pub dim: f64 = SPOT_DIM
+    pub edged: bool = false
     pub number: i64 = 0
     pub across: Rect = Rect {}
     pub down: Rect = Rect {}
@@ -40,6 +43,7 @@ pub struct Scene {
 }
 
 pub const FRAME_PAD: f64 = 44.0
+pub const SPOT_DIM: f64 = 0.54
 priv const FRAME_RADIUS: f64 = 12.0
 
 pub fn tool_name(t: ToolKind) -> str {
@@ -387,23 +391,25 @@ priv fn draw_mark(s: Scene, m: Mark, size: Pt) needs { Mac, macui.AppKit } {
 /// Darkens everything outside the spotlights.
 priv fn draw_spotlights(s: Scene, size: Pt) needs { Mac, macui.AppKit } {
     let mask = rect_path(rect(0.0, 0.0, size.x, size.y))
-    let any = false
-    for m in s.marks {
-        if m.kind == .Spotlight {
-            call1(mask, c"appendBezierPath:", round_rect(mark_box(m), 8.0))
-            any = true
-        }
-    }
-    if s.draft is .Some(d) {
-        if d.kind == .Spotlight {
-            call1(mask, c"appendBezierPath:", round_rect(mark_box(d), 8.0))
-            any = true
-        }
-    }
-    if !any { return }
+    let spots: Vec<Mark> = []
+    for m in s.marks { if m.kind == .Spotlight { spots.push(m.clone()) } }
+    if s.draft is .Some(d) { if d.kind == .Spotlight { spots.push(d.clone()) } }
+    if spots.is_empty() { return }
+    for m in spots { call1(mask, c"appendBezierPath:", spot_path(m)) }
     call1(mask, c"setWindingRule:", 1)
-    fill_with(white(0.0, 0.54))
+    // There is one darkness for all of them: the latest.
+    fill_with(white(0.0, spots[spots.len() - 1].dim))
     fill(mask)
+    for m in spots {
+        if !m.edged { continue }
+        let p = spot_path(m)
+        width(p, m.stroke)
+        stroke_with(ink(m.color))
+        stroke(p)
+    }
+}
+priv fn spot_path(m: Mark) -> u64 needs { Mac, macui.AppKit } {
+    if m.style == 1 { oval(mark_box(m)) } else { round_rect(mark_box(m), 8.0) }
 }
 
 /// Scales `img` until it covers `r`, centred.

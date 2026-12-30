@@ -20,6 +20,10 @@ pub struct Canvas {
     pub arrow: u64 = 0
     /// 0 blur, 1 pixelate, 2 erase.
     pub blur: u64 = 0
+    /// Spotlight: 0 rectangle, 1 oval; how dark the rest gets; with a border or without.
+    pub spot: u64 = 0
+    pub dim: f64 = SPOT_DIM
+    pub edged: bool = false
     pub selected: Option<u64> = .None
     pub counter: i64 = 1
     pub dragging: bool = false
@@ -119,6 +123,17 @@ priv fn drop_mark(mut s: Scene, i: u64) {
 pub fn render_canvas(v: u64) -> u64 needs { Mac, macui.AppKit } {
     commit_text(v)
     render_scene(canvas(v).scene)
+}
+/// Gives the spotlight that was just drawn the settings as they are now: you see what they do.
+pub fn light_up(mut c: Canvas) {
+    if c.tool != .Spotlight { return }
+    let .Some(i) = c.selected else { return }
+    if i >= c.scene.marks.len() || c.scene.marks[i].kind != .Spotlight { return }
+    c.scene.marks[i].style = c.spot
+    c.scene.marks[i].dim = c.dim
+    c.scene.marks[i].edged = c.edged
+    c.scene.marks[i].color = c.color
+    c.scene.marks[i].stroke = c.stroke
 }
 /// Places a picture in the middle as a new, selected mark.
 pub fn add_overlay(v: u64, img: u64) needs { Mac, macui.AppKit } {
@@ -526,7 +541,9 @@ priv fn press(v: u64, event: u64) needs { Mac, macui.AppKit } {
         }
         _ => {
             c.dragging = true
-            fresh.style = if c.tool == .Arrow { c.arrow } else { c.blur }
+            fresh.style = if c.tool == .Arrow { c.arrow } else if c.tool == .Spotlight { c.spot } else { c.blur }
+            fresh.dim = c.dim
+            fresh.edged = c.edged
             if c.tool == .Pen || c.tool == .Highlighter { fresh.trail.push(p) }
             c.scene.draft = .Some(fresh)
         }
@@ -563,7 +580,7 @@ priv fn drag(v: u64, event: u64) needs { Mac, macui.AppKit } {
         if d.kind == .Pen || d.kind == .Highlighter {
             d.trail.push(p)
         } else {
-            let square = d.kind == .Rect || d.kind == .Oval || d.kind == .Magnifier
+            let square = d.kind == .Rect || d.kind == .Oval || d.kind == .Magnifier || d.kind == .Spotlight
             let linear = d.kind == .Arrow || d.kind == .Line
             if msg(event, c"modifierFlags") & SHIFT != 0 {
                 let dx = p.x - d.from.x

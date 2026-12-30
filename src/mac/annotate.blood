@@ -53,6 +53,10 @@ priv fn mark_from(s: Scene, op: AnnotateOp, size: Pt) -> Option<Mark> needs { Ma
         m.style = if kind == "pixelate" { 1 } else if kind == "erase" { 2 } else { 0 }
     } else if kind == "spotlight" {
         m.kind = .Spotlight
+        m.style = if style == "oval" { 1 } else { 0 }
+        m.dim = op.dim / 100.0
+        m.edged = op.border > 0.0
+        m.stroke = op.border
     } else if kind == "magnifier" {
         let r = std.f64.max(24.0, op.w * 0.5)
         m.kind = .Magnifier
