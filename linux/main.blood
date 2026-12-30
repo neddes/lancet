@@ -1,0 +1,336 @@
+namespace lancet
+
+@derive(std.Json)
+priv struct Saved { pub ok: bool = true, pub path: str = "" }
+
+priv fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Usage } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.timeout_ns = 60000000000
+    let res = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => fail Usage { why: "could not run $program" }
+        std.sys.Nonzero { .. } => fail Usage { why: "$program failed" }
+    }
+    res.stdout.trim()
+}
+
+priv fn file(path: str) -> str needs { std.sys.Fs } fails { Usage } {
+    let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Usage { why: "cannot read $path" } }
+    std.text.from_utf8_slice(data.view_of()) catch { std.Malformed { .. } => fail Usage { why: "expected text" } }
+}
+priv fn save(path: str, data: str) needs { std.sys.Fs } fails { Usage } {
+    std.sys.write_text(path, data) catch { std.sys.IoError { .. } => fail Usage { why: "cannot write $path" } }
+}
+
+priv fn execute(args: [str], tmp: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Usage } {
+    let json = false
+    for a in args { if a == "--json" { json = true } }
+    let path = ""
+    if args[0] == "web" || args[0] == "fullpage" || args[0] == "scrolling" || args[0] == "fullscreen" || args[0] == "window" || args[0] == "area" {
+        path = capture(args, tmp)?
+    } else {
+        let req = read_request(args)?
+        if req.copy || req.open_editor { fail Usage { why: "no desktop clipboard or editor in headless mode" } }
+        if req.cmd == "ocr" { return ocr(req.target_path, json)? }
+        if req.cmd != "annotate" { fail Usage { why: "unsupported headless command; see lancet --help" } }
+        path = annotate(req, tmp)?
+    }
+    if json { std.json.encode(Saved { path }) } else { path }
+}
+priv fn emit(s: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str("$s\n").view_of()) catch { std.sys.IoError { .. } => return 1 }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() || args[0] == "help" || args.contains("--help") {
+            return emit("lancet web|fullpage|area URL [-o image.png] [--width 1440 --height 900 --wait 500] [--rect x,y,w,h]\nlancet ocr IMAGE [--json]\nlancet annotate IMAGE --rect x,y,w,h --text x,y,LABEL -o output.png [--json]\nMarks: --arrow --line --oval --counter --highlight --blur --pixelate --erase --spotlight --magnifier --measure --ops JSON\nFinish: --crop x,y,w,h --resize w,h --backdrop solid|gradient. Coordinates are CSS pixels at 1x. No desktop capture.")
+        }
+        let tmp = run("/usr/bin/mktemp", ["-d"]) catch { Usage { why } => { let _ = emit(why)
+ return 1 } }
+        let code: u8 = 0
+        let body = execute(args.view_of(), tmp) catch { Usage { why } => {
+            code = 1
+            complaint(why, args.contains("--json"))
+        }}
+        std.sys.Fs.remove_tree(tmp) catch { std.sys.IoError { .. } => { code = 1 } }
+        if emit(body) != 0 { return 1 }
+        code
+    }
+}
+
+priv fn field(v: std.json.Value, key: str) -> std.json.Value fails { Usage } {
+    v.get(key) catch { NotFound { .. } => fail Usage { why: "missing browser response field $key" } }
+}
+priv fn post(endpoint: str, body: str) -> std.json.Value needs { std.sys.Process } fails { Usage } {
+    let resp = run("/usr/bin/curl", ["-q", "--noproxy", "*", "--max-time", "35", "-fsS", "-H", "Content-Type: application/json", "-d", body.clone(), endpoint.clone()])?
+    let obj = std.json.Value.parse(resp) catch { std.json.Bad { .. } => fail Usage { why: "invalid ChromeDriver reply" } }
+    field(obj, "value")?
+}
+priv fn cdp(session: str, name: str, params: str) -> std.json.Value needs { std.sys.Process } fails { Usage } {
+    post("$session/goog/cdp/execute", "{\"cmd\":\"$name\",\"params\":$params}")?
+}
+priv fn shoot(session: str, page: str, w: u32, h: u32, wait_ms: u32, full: bool, rect: [f64], tmp: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Usage } {
+    let _ = cdp(session,"Emulation.setDeviceMetricsOverride","{\"width\":$w,\"height\":$h,\"deviceScaleFactor\":1,\"mobile\":false}")?
+    let _ = post("$session/url","{\"url\":${std.json.encode(page)}}")?
+    std.sys.Clock.sleep(std.time.millis(wait_ms.to_i64()))
+    let tree = field(cdp(session,"Page.getFrameTree","{}")?,"frameTree")?
+    let frame = field(tree,"frame")?
+    let current = op_word(frame,"url","browser")?
+    if current.is_empty() || current=="about:blank" || current.starts_with("chrome-error:") || !op_word(frame,"unreachableUrl","browser")?.is_empty() {
+        fail Usage { why:"the browser could not load the requested page" }
+    }
+    let params = "{\"format\":\"png\"}"
+    if full || rect.len() == 4 {
+        let metrics = cdp(session, "Page.getLayoutMetrics", "{}")?
+        let size = field(metrics,"cssContentSize")?
+        let width = std.f64.max(w.to_f64(),field(size,"width")?.as_f64() ?? 0.0)
+        let height = field(size,"height")?.as_f64() ?? 0.0
+        let x = 0.0
+        let y = 0.0
+        if rect.len() == 4 { x = rect[0]
+            y = rect[1]
+            width = rect[2]
+            height = rect[3]
+        }
+        if width <= 0.0 || height <= 0.0 || width*height > 50000000.0 || height > 30000.0 { fail Usage { why: "capture too large or empty; use --rect" } }
+        params = "{\"format\":\"png\",\"captureBeyondViewport\":true,\"clip\":{\"x\":$x,\"y\":$y,\"width\":$width,\"height\":$height,\"scale\":1}}"
+    }
+    let data = field(cdp(session,"Page.captureScreenshot",params)?,"data")?.as_str() ?? ""
+    if !data.starts_with("iVBOR") { fail Usage { why: "Chrome did not return a PNG" } }
+    save("$tmp/web.b64",data)?
+    "$tmp/web.b64"
+}
+priv fn session_shot(args: [str], tmp: str, page: str, w: u32, h: u32, wait_ms: u32, rect: [f64]) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Usage } {
+    let port = ""
+    for i in 0u64..100 {
+        std.sys.Clock.sleep(std.time.millis(30))
+        let lines = file("$tmp/start") catch { Usage { .. } => continue }
+        for line in lines.lines() {
+            if line.starts_with("ChromeDriver was started successfully on port ") {
+                let pieces = line.split(" ")
+                port = pieces[pieces.len()-1].split(".")[0].clone()
+            }
+        }
+        if !port.is_empty() { break }
+    }
+    let p = whole("driver port",port,1,65535)?
+    let endpoint = "http://127.0.0.1:$p/session"
+    let binary = std.sys.Env.var("LANCET_CHROME") ?? "/usr/bin/chromium"
+    let opts = "{\"binary\":${std.json.encode(binary)},\"args\":[\"--remote-debugging-pipe\",\"--disable-dev-shm-usage\"]}"
+    let v = post(endpoint,"{\"capabilities\":{\"alwaysMatch\":{\"goog:chromeOptions\":$opts}}}")?
+    let id = field(v,"sessionId")?.as_str() ?? ""
+    if id.is_empty() { fail Usage { why: "missing browser session" } }
+    let session = "$endpoint/$id"
+    let result = try shoot(session,page,w,h,wait_ms,args[0]=="fullpage" || args[0]=="scrolling",rect,tmp)
+    let _ = try run("/usr/bin/curl",["-q","--noproxy","*","-fsS","--max-time","5","-X","DELETE",session])
+    result?
+}
+priv fn capture(args: [str], tmp: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Usage } {
+    let w:u32 = 1440
+    let h:u32 = 900
+    let delay:u32 = 500
+    let path = "lancet-${std.perf.now_ns()}.png"
+    let page = ""
+    let rect: Vec<f64> = []
+    let i:u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "--json" { continue }
+        if a.starts_with("https://") || a.starts_with("http://") || a.starts_with("file:///") {
+            if !page.is_empty() { fail Usage { why:"expected one URL" } }
+            page = a.clone()
+            continue
+        }
+        if i >= args.len() { fail Usage { why: "expected a value for $a" } }
+        let v = args[i]
+        i += 1
+        match a {
+            "--width" => w = whole(a,v,1,7680)?
+            "--height" => h = whole(a,v,1,6000)?
+            "--wait" => delay = whole(a,v,0,30000)?
+            "--rect" => rect = area(a,v)?
+            "-o" | "--out" => path = v.clone()
+            _ => fail Usage { why: "unsupported headless argument $a" }
+        }
+    }
+    if page.is_empty() || (args[0]=="area" && rect.is_empty()) || !path.ends_with(".png") { fail Usage { why:"provide a URL, a PNG output path and --rect for area" } }
+    let cmd = std.sys.command(std.sys.Env.var("LANCET_DRIVER") ?? "/usr/bin/chromedriver")
+    cmd.args = ["--port=0"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: "$tmp/start" }, stderr: .Null, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail Usage { why:"cannot start ChromeDriver" } }
+    let result = try session_shot(args,tmp,page,w,h,delay,rect.view_of())
+    child.abort()
+    let encoded = result?
+    let decode = std.sys.command("/usr/bin/base64")
+    decode.args = ["-d", encoded]
+    decode.stdout = .File { path: path.clone() }
+    let done: Option<std.sys.Output> = try std.sys.Process.run(decode)
+    if done is .None { fail Usage { why: "cannot save screenshot" } }
+    path
+}
+
+@derive(std.Json)
+priv struct Box { pub x: u32, pub y: u32, pub w: u32, pub h: u32, pub text: str }
+@derive(std.Json)
+priv struct Readout { pub ok: bool = true, pub text: str = "", pub boxes: Vec<Box> = [], pub qr: Vec<str> = [] }
+
+priv fn ocr(path: str, json: bool) -> str needs { std.sys.Process, std.sys.Env } fails { Usage } {
+    if path.is_empty() || path.starts_with("-") { fail Usage { why:"OCR requires an image file" } }
+    let engine = std.sys.Env.var("LANCET_OCR") ?? "/usr/bin/tesseract"
+    let text = run(engine,[path.clone(),"stdout","-l","eng+nld","--psm","11","tsv"])?
+    let r = Readout {}
+    let last = ""
+    for line in text.lines() {
+        let v = line.split("\t")
+        if v.len() < 12 || v[0] != "5" || v[11].is_empty() { continue }
+        let key = "${v[2]}/${v[3]}/${v[4]}"
+        if !last.is_empty() { r.text.push(if key == last { " " } else { "\n" }) }
+        last = key
+        r.text.push(v[11])
+        r.boxes.push(Box { x: whole("x",v[6],0,999999)?, y: whole("y",v[7],0,999999)?, w: whole("width",v[8],0,999999)?, h: whole("height",v[9],0,999999)?, text: v[11].clone() })
+    }
+    let qr = run("zbarimg",["--quiet","--raw",path.clone()]) catch { Usage { .. } => "" }
+    if !qr.is_empty() { for l in qr.lines() { r.qr.push(l.clone()) } }
+    if json { std.json.encode(r) } else { r.text }
+}
+pub fn hex_digit(b: u8) -> Option<u32> {
+    if b >= 48 && b <= 57 { return .Some((b - 48).to_u32()) }
+    let l = std.text.ascii_lower(b)
+    if l >= 97 && l <= 102 { return .Some((l - 87).to_u32()) }
+    .None
+}
+
+priv fn add(mut a: Vec<str>, values: Vec<str>) { a.append_cloned(values) }
+priv fn arrowhead(x: f64, y: f64, dx: f64, dy: f64, stroke: f64) -> str {
+    let factor = (stroke * 3.0 + 5.0) / std.f64.max(1.0, std.f64.sqrt(dx*dx+dy*dy))
+    let u = dx*factor
+    let v = dy*factor
+    "polygon $x,$y ${x-u-v*0.46},${y-v+u*0.46} ${x-u+v*0.46},${y-v-u*0.46}"
+}
+
+priv fn draw(mut a: Vec<str>, op: AnnotateOp, width: u32, height: u32, font: str) fails { Usage } {
+    let k = op.kind
+    let x = op.x
+    let y = op.y
+    let w = op.w
+    let h = op.h
+    let end = "${x+w},${y+h}"
+    let box = "${w.to_i64()}x${h.to_i64()}+${x.to_i64()}+${y.to_i64()}"
+    let c = if op.color.is_empty() { if k == "highlight" { "#FFD83D" } else { "#FF564C" } } else if op.color.starts_with("#") { op.color.clone() } else { "#${op.color}" }
+    let pen = op.stroke
+    add(mut a,["-fill","none","-stroke",c.clone(),"-strokewidth","$pen"])
+    if k == "line" || k == "arrow" {
+        let u = op.x2
+        let v = op.y2
+        if op.style=="curved" && k=="arrow" {
+            let bx = (x+u)*0.5+(v-y)*0.22
+            let by = (y+v)*0.5-(u-x)*0.22
+            add(mut a,["-draw","bezier $x,$y $bx,$by $u,$v"])
+        } else { add(mut a,["-draw","line $x,$y $u,$v"]) }
+        if k=="arrow" {
+            add(mut a,["-fill",c.clone(),"-stroke","none","-draw",arrowhead(u,v,u-x,v-y,pen)])
+            if op.style=="double" { add(mut a,["-draw",arrowhead(x,y,x-u,y-v,pen)]) }
+        }
+    } else if k=="text" || k=="counter" {
+        let label = if k=="counter" { "${op.counter}" } else { op.text.clone() }
+        if label.starts_with("@") || label.contains("%") { fail Usage { why:"unsupported label escape" } }
+        let size = 14.0+pen*1.5
+        let tx = x
+        let ty = y+size
+        add(mut a,["-font",font.clone(),"-pointsize","$size","-stroke","none","-fill",c.clone()])
+        if k=="counter" {
+            add(mut a,["-draw","circle $x,$y ${x+size},$y","-fill","white"])
+            tx -= size*0.32*label.len().to_f64()
+            ty = y+size*0.35
+        } else if op.style!="plain" {
+            add(mut a,["-undercolor",c.clone(),"-fill","white"])
+        }
+        add(mut a,["-annotate","+${tx.to_i64()}+${ty.to_i64()}",label,"-undercolor","none"])
+    } else if k=="rect" || k=="oval" || k=="highlight" {
+        if op.style=="filled" { add(mut a,["-fill",c.clone()]) }
+        if k=="highlight" { add(mut a,["-fill","${c}80","-stroke","none"]) }
+        if k=="oval" { add(mut a,["-draw","ellipse ${x+w/2.0},${y+h/2.0} ${w/2.0},${h/2.0} 0,360"]) }
+        else { add(mut a,["-draw","rectangle $x,$y $end"]) }
+    } else if k=="blur" || k=="erase" {
+        if x<0.0 || y<0.0 || w<1.0 || h<1.0 { fail Usage { why:"invalid region" } }
+        add(mut a,["(","+clone","-crop",box,"+repage"])
+        if k=="blur" { add(mut a,["-blur","0x10"]) }
+        else {
+            let block = "1x1!"
+            add(mut a,["-scale",block,"-scale","${w.to_i64()}x${h.to_i64()}!"])
+        }
+        add(mut a,[")","-geometry","+${x.to_i64()}+${y.to_i64()}","-composite"])
+    } else if k=="spotlight" || k=="magnifier" {
+        let oval = op.style=="oval" || k=="magnifier"
+        let cx = if k=="magnifier" { x } else { x+w/2.0 }
+        let cy = if k=="magnifier" { y } else { y+h/2.0 }
+        let shape = if oval { "ellipse $cx,$cy ${w/2.0},${h/2.0} 0,360" } else { "rectangle $x,$y $end" }
+        if k=="magnifier" {
+            add(mut a,["(","+clone","-virtual-pixel","edge","-distort","SRT","$cx,$cy 2 0",")"])
+        } else {
+            add(mut a,["+clone","-swap","0,1","-channel","RGB","-evaluate","multiply","${1.0-op.dim/100.0}","+channel","-swap","0,1"])
+        }
+        add(mut a,["(","-size","${width}x$height","xc:black","-fill","white","-stroke","none","-draw",shape.clone(),")","-geometry","+0+0","-composite"])
+        if op.border>0.0 || k=="magnifier" { add(mut a,["-fill","none","-stroke",c.clone(),"-strokewidth","${std.f64.max(2.0,op.border)}","-draw",shape]) }
+    } else { fail Usage { why:"unsupported mark $k" } }
+}
+
+priv fn dimensions(s: str) -> (u32,u32) fails { Usage } {
+    let d = s.split(",")
+    if d.len()!=2 { fail Usage { why:"expected one image" } }
+    (whole("width",d[0],1,50000)?,whole("height",d[1],1,50000)?)
+}
+priv fn annotate(req: CliRequest, tmp: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Usage } {
+    let magick = std.sys.Env.var("LANCET_MAGICK") ?? "/usr/bin/magick"
+    let font = std.sys.Env.var("LANCET_FONT") ?? "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    let src = req.target_path
+    let dest = if req.out_path.is_empty() { "annotated-${std.perf.now_ns()}.png" } else { req.out_path.clone() }
+    if dest == src || !dest.ends_with(".png") || src.starts_with("-") || src.starts_with("@") || src.contains(":") { fail Usage { why:"expected a local image and PNG output" } }
+    let (w,h) = dimensions(run(magick,["identify","-format","%w,%h",src.clone()])?)?
+    let bad = misplaced(req.ops.view_of(),w.to_f64(),h.to_f64())
+    if !bad.is_empty() { fail Usage { why:bad } }
+    let a: Vec<str> = [src.clone()]
+    for op in req.ops {
+        if op.kind=="pixelate" {
+            if op.x<0.0 || op.y<0.0 || op.w<1.0 || op.h<1.0 { fail Usage { why:"invalid region" } }
+            add(mut a,["-depth","8","rgba:$tmp/mosaic"])
+            let _ = run(magick,a)?
+            let raw = std.sys.Fs.read("$tmp/mosaic") catch { std.sys.IoError { .. } => fail Usage { why:"cannot read pixels" } }
+            pixelate_region(mut raw.view_of_mut(),w,h,op.x.to_u64().to_u32(),op.y.to_u64().to_u32(),op.w.to_u64().to_u32(),op.h.to_u64().to_u32(),12)
+            std.sys.Fs.write("$tmp/mosaic",raw) catch { std.sys.IoError { .. } => fail Usage { why:"cannot save pixels" } }
+            a = ["-size","${w}x$h","-depth","8","rgba:$tmp/mosaic"]
+        } else if op.kind=="measure" {
+            let _ = run(magick,[src.clone(),"-depth","8","rgba:$tmp/origin"])?
+            let raw = std.sys.Fs.read("$tmp/origin") catch { std.sys.IoError { .. } => fail Usage { why:"cannot measure" } }
+            let m = measure_edges(raw.view_of(),w,h,op.x.to_u64().to_u32(),op.y.to_u64().to_u32(),20)
+            draw(mut a, AnnotateOp { kind:"rect", x:m.left.to_f64(), y:m.top.to_f64(), w:m.width.to_f64(), h:m.height.to_f64(), color:op.color.clone() },w,h,font)?
+            draw(mut a, AnnotateOp { kind:"text", x:op.x,y:op.y,text:"${m.width} x ${m.height}", color:op.color.clone() },w,h,font)?
+        } else { draw(mut a,op,w,h,font)? }
+    }
+    if req.has_crop { add(mut a,["-crop","${req.cw.to_i64()}x${req.ch.to_i64()}+${req.cx.to_i64()}+${req.cy.to_i64()}","+repage"]) }
+    if req.has_resize { add(mut a,["-resize","${req.resize_w.to_i64()}x${req.resize_h.to_i64()}!"]) }
+    if !req.backdrop.is_empty() {
+        if req.backdrop=="wallpaper" { fail Usage { why:"no desktop wallpaper on Lenovo; use solid or gradient" } }
+
+    }
+    add(mut a,["-depth","8","-write","rgba:$tmp/image","-format","%w,%h","info:"])
+    let (ow,oh) = dimensions(run(magick,a)?)?
+    let pixels = std.sys.Fs.read("$tmp/image") catch { std.sys.IoError { .. } => fail Usage { why:"cannot read pixels" } }
+    let data: Vec<u8> = []
+    if req.backdrop.is_empty() {
+        data = encode_png_rgba(pixels.view_of(),ow,oh,1,1)
+    } else {
+        let blank: Vec<u8> = []
+        let frame = Vec.filled<u8>((ow.to_u64()+96)*(oh.to_u64()+96)*4,0)
+        if !compose_window_rgba(blank.view_of(),0,0,req.backdrop=="solid",36,41,56,pixels.view_of(),ow,oh,48,48,14,mut frame.view_of_mut()) {
+            fail Usage { why:"backdrop composition failed" }
+        }
+        data = encode_png_rgba(frame.view_of(),ow+96,oh+96,1,1)
+    }
+    if data.is_empty() { fail Usage { why:"PNG encoding failed" } }
+    std.sys.Fs.write(dest,data) catch { std.sys.IoError { .. } => fail Usage { why:"cannot write $dest" } }
+    dest
+}
