@@ -8,6 +8,10 @@ namespace lancet
 pub struct Canvas {
     pub scene: Scene = Scene {}
     pub zoom: f64 = 1.0
+    /// How far a picture larger than the window is scrolled, from its top left corner, in view points.
+    pub look: Pt = Pt {}
+    /// Where the mouse holds the picture while it is dragged around, in view points.
+    pub grab: Option<Pt> = .None
     pub tool: ToolKind = .Select
     pub color: Rgba = ACCENT
     pub stroke: f64 = 4.0
@@ -146,17 +150,45 @@ pub fn paste_overlay(v: u64) -> bool needs { Mac, macui.AppKit } {
 pub const EDGE: f64 = 16.0
 pub const DOCK_ROOM: f64 = 74.0
 
-/// Where the picture sits in the view, clear of the tool dock at the bottom.
+/// The part of the view that nothing covers.
+pub fn canvas_room(v: u64) -> Rect needs { Mac, macui.AppKit } {
+    let b = bounds(v)
+    rect(EDGE, DOCK_ROOM, b.w - EDGE * 2.0, b.h - DOCK_ROOM - EDGE)
+}
+/// Where the picture sits in the view: in the middle of the room there is, or scrolled when it is larger.
 priv fn picture_rect(v: u64, c: Canvas) -> Rect needs { Mac, macui.AppKit } {
     let s = scene_size(c.scene)
-    let b = bounds(v)
+    let room = canvas_room(v)
     let w = s.x * c.zoom
     let h = s.y * c.zoom
-    rect(
-        std.f64.max(EDGE, std.f64.floor((b.w - w) * 0.5)),
-        std.f64.max(DOCK_ROOM, std.f64.floor(DOCK_ROOM + (b.h - DOCK_ROOM - EDGE - h) * 0.5)),
-        w, h,
+    let x = if w <= room.w { std.f64.floor(room.mid_x() - w * 0.5) } else { room.x - clamp_scroll(c.look.x, w, room.w) }
+    let y = if h <= room.h { std.f64.floor(room.mid_y() - h * 0.5) } else { room.max_y() - h + clamp_scroll(c.look.y, h, room.h) }
+    rect(x, y, w, h)
+}
+/// Scrolls the picture right and down by view points. Answers false when all of it shows already.
+priv fn scroll_by(v: u64, mut c: Canvas, dx: f64, dy: f64) -> bool needs { Mac, macui.AppKit } {
+    let s = scene_size(c.scene)
+    let room = canvas_room(v)
+    let w = s.x * c.zoom
+    let h = s.y * c.zoom
+    // From where it is, not from where it was once asked to go.
+    c.look = pt(
+        clamp_scroll(clamp_scroll(c.look.x, w, room.w) + dx, w, room.w),
+        clamp_scroll(clamp_scroll(c.look.y, h, room.h) + dy, h, room.h),
     )
+    w > room.w + 0.5 || h > room.h + 0.5
+}
+/// Zooms while whatever is at `focus` in the view stays there.
+pub fn zoom_around(v: u64, mut c: Canvas, zoom: f64, focus: Pt) needs { Mac, macui.AppKit } {
+    let before = picture_rect(v, c)
+    let times = zoom / c.zoom
+    let room = canvas_room(v)
+    c.zoom = zoom
+    c.look = pt(
+        room.x - (focus.x - (focus.x - before.x) * times),
+        focus.y + (before.max_y() - focus.y) * times - room.max_y(),
+    )
+    let _ = scroll_by(v, mut c, 0.0, 0.0)
 }
 priv fn to_image(v: u64, c: Canvas, p: Pt) -> Pt needs { Mac, macui.AppKit } {
     let r = picture_rect(v, c)
@@ -211,7 +243,27 @@ pub fn lc_canvas_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
         let edge = rect_path(r.inset(0.5, 0.5))
         width(edge, 1.0)
         stroke(edge)
+        draw_scrollers(this, r)
     }
+}
+/// Thin bars that tell there is more, and where you are.
+priv fn draw_scrollers(v: u64, r: Rect) needs { Mac, macui.AppKit } {
+    let b = bounds(v)
+    let room = canvas_room(v)
+    if r.h > room.h + 0.5 {
+        let long = std.f64.max(28.0, b.h * room.h / r.h)
+        let down = (r.max_y() - room.max_y()) / (r.h - room.h)
+        scroller(rect(b.w - 9.0, 4.0 + (b.h - 8.0 - long) * (1.0 - down), 5.0, long))
+    }
+    if r.w > room.w + 0.5 {
+        let long = std.f64.max(28.0, b.w * room.w / r.w)
+        scroller(rect(4.0 + (b.w - 8.0 - long) * ((room.x - r.x) / (r.w - room.w)), 4.0, long, 5.0))
+    }
+}
+priv fn scroller(r: Rect) needs { Mac, macui.AppKit } {
+    // Light with a dark rim, to show on any picture.
+    fill_round(r.inset(-0.75, -0.75), 3.25, white(0.0, 0.45))
+    fill_round(r, 2.5, white(1.0, 0.62))
 }
 /// What only the editor shows: live ruler, selection and crop.
 priv fn draw_handles(c: Canvas) needs { Mac, macui.AppKit } {
@@ -424,6 +476,10 @@ priv fn press(v: u64, event: u64) needs { Mac, macui.AppKit } {
                 remember(v, c.scene.marks)
                 c.dragging = true
                 c.last = p
+            } else if scroll_by(v, mut c, 0.0, 0.0) {
+                // Nothing to move but the picture itself.
+                c.grab = .Some(event_point(v, event))
+                call(msg(cls(c"NSCursor"), c"closedHandCursor"), c"set")
             }
         }
         .Text => {
@@ -480,8 +536,20 @@ priv fn press(v: u64, event: u64) needs { Mac, macui.AppKit } {
 
 priv fn drag(v: u64, event: u64) needs { Mac, macui.AppKit } {
     let c = canvas(v)
+    let mouse = event_point(v, event)
+    if c.grab is .Some(from) {
+        let _ = scroll_by(v, mut c, from.x - mouse.x, mouse.y - from.y)
+        c.grab = .Some(mouse)
+        keep(v, move c)
+        return
+    }
     if !c.dragging { return }
-    let p = to_image(v, c, event_point(v, event))
+    // Past the edge there may be more picture: bring it in.
+    let b = bounds(v)
+    let _ = scroll_by(
+        v, mut c, mouse.x - std.f64.clamp(mouse.x, 0.0, b.w), std.f64.clamp(mouse.y, 0.0, b.h) - mouse.y,
+    )
+    let p = to_image(v, c, mouse)
     if c.tool == .Select {
         if c.selected is .Some(i) { move_mark(mut c.scene.marks[i], p.x - c.last.x, p.y - c.last.y) }
         c.last = p
@@ -519,6 +587,12 @@ priv fn drag(v: u64, event: u64) needs { Mac, macui.AppKit } {
 
 priv fn let_go(v: u64) needs { Mac, macui.AppKit } {
     let c = canvas(v)
+    if c.grab is .Some(_) {
+        c.grab = .None
+        keep(v, move c)
+        call(msg(cls(c"NSCursor"), c"arrowCursor"), c"set")
+        return
+    }
     if !c.dragging { return }
     c.dragging = false
     if c.scene.draft is .Some(d) {
@@ -599,6 +673,7 @@ pub fn lc_canvas_key(this: u64, cmd: u64, event: u64) {
             else if key == "=" || key == "+" { zoom_to(editor, c.zoom * 1.25) }
             else if key == "-" { zoom_to(editor, c.zoom / 1.25) }
             else if key == "0" { zoom_to(editor, 1.0) }
+        } else if scroll_key(this, code) {
         } else {
             if mods == 0 {
                 if tool_for(key) is .Some(t) {
@@ -609,6 +684,45 @@ pub fn lc_canvas_key(this: u64, cmd: u64, event: u64) {
             call_super1(c"LancetCanvas", this, cmd, event)
         }
     }
+}
+/// Arrows, Page Up and Down, Home and End move a picture that is larger than the window.
+priv fn scroll_key(v: u64, code: u64) -> bool needs { Mac, macui.AppKit } {
+    let page = canvas_room(v).h * 0.9
+    let by: (f64, f64) = match code {
+        123 => (-60.0, 0.0)
+        124 => (60.0, 0.0)
+        125 => (0.0, 60.0)
+        126 => (0.0, -60.0)
+        116 => (0.0, -page)
+        121 => (0.0, page)
+        115 => (0.0, -1000000.0)
+        119 => (0.0, 1000000.0)
+        _ => return false
+    }
+    let (dx, dy) = by
+    let c = canvas(v)
+    if !scroll_by(v, mut c, dx, dy) { return false }
+    keep(v, move c)
+    true
+}
+priv fn wheel(v: u64, event: u64) needs { Mac, macui.AppKit } {
+    let dx = num(event, c"scrollingDeltaX")
+    let dy = num(event, c"scrollingDeltaY")
+    if msg(event, c"modifierFlags") & CMD != 0 {
+        if dy == 0.0 { return }
+        let step = if dy > 0.0 { 1.08 } else { 1.0 / 1.08 }
+        zoom_at(prop(v, c"lcEditor"), canvas(v).zoom * step, event_point(v, event))
+        return
+    }
+    // A wheel counts lines, a trackpad points.
+    let far = if flag(event, c"hasPreciseScrollingDeltas") { 1.0 } else { 16.0 }
+    let c = canvas(v)
+    let was = picture_rect(v, c)
+    if !scroll_by(v, mut c, -dx * far, -dy * far) || picture_rect(v, c) == was { return }
+    let dragging = c.dragging
+    keep(v, move c)
+    // The mouse is over another part of the picture now.
+    if dragging { drag(v, event) }
 }
 /// Menu commands and gestures that reach the canvas through the responder chain.
 @c_fn("lc_canvas_action")
@@ -624,12 +738,9 @@ pub fn lc_canvas_action(this: u64, cmd: u64, sender: u64) {
         else if cmd == sel(c"controlTextDidChange:") { layout_text_field(this, canvas(this)) }
         else if cmd == sel(c"controlTextDidEndEditing:") { commit_text(this) }
         else if cmd == sel(c"magnifyWithEvent:") {
-            zoom_to(editor, canvas(this).zoom * (1.0 + num(sender, c"magnification")))
+            zoom_at(editor, canvas(this).zoom * (1.0 + num(sender, c"magnification")), event_point(this, sender))
         }
-        else if msg(sender, c"modifierFlags") & CMD != 0 {
-            let in = num(sender, c"scrollingDeltaY") > 0.0
-            zoom_to(editor, canvas(this).zoom * (if in { 1.08 } else { 1.0 / 1.08 }))
-        }
+        else if cmd == sel(c"scrollWheel:") { wheel(this, sender) }
         else { call_super1(c"LancetCanvas", this, cmd, sender) }
     }
 }

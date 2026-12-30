@@ -1,6 +1,6 @@
 namespace lancet
 
-// The editor window: canvas, top bar, status bar, tool dock and the inspector on the right.
+// The editor window: canvas, top bar, tool dock, and the bar at the bottom with the settings of the tool.
 //
 // The controller is an `NSWindowController`, so Esc finds it through the responder chain. It lives as
 // long as its window is open: `lcEditors` holds it, and closing the window lets go.
@@ -94,7 +94,7 @@ priv fn build(e: u64, win: u64, image: u64, scale: f64, zoom: f64) needs { Mac, 
     stretch(v, GROW_W + GROW_H)
     let c = canvas(v)
     c.zoom = zoom
-    set_word(e, c"lcFitted", 1)
+    set_word(e, c"lcFitted", AS_OPENED)
     set_point(e, c"lcSeen", scene_size(c.scene))
     keep(v, move c)
     add(root, v)
@@ -103,7 +103,6 @@ priv fn build(e: u64, win: u64, image: u64, scale: f64, zoom: f64) needs { Mac, 
     build_top(e, root, b)
     build_foot(e, root, b)
     build_dock(e, root, b)
-    build_inspector(e, root, b)
     select_tool(e, .Select)
 }
 
@@ -143,20 +142,23 @@ priv fn build_foot(e: u64, root: u64, b: Rect) needs { Mac, macui.AppKit } {
     stretch(block_view(foot, rect(0.0, FOOT - 1.0, b.w, 1.0), hairline()), GROW_W)
 
     // Colour under the mouse, and the size.
-    let dot = block_view(foot, rect(16.0, 13.0, 14.0, 14.0), rgb(0.447, 0.337, 0.859, 1.0))
+    let left = view_new(c"NSView", rect(0.0, 0.0, LEFT_W, FOOT))
+    let dot = block_view(left, rect(16.0, 13.0, 14.0, 14.0), rgb(0.447, 0.337, 0.859, 1.0))
     round_layer(dot, 3.5)
     border(dot, 0.75, white(1.0, 0.22))
     set_prop(e, c"lcDot", dot)
-    set_prop(e, c"lcHex", label(foot, lit(c"#7256DB"), rect(38.0, 12.0, 66.0, 16.0), mono(12.0, MEDIUM), white(0.82, 1.0)))
-    let _ = keycap(foot, c"Tab", 106.0, 9.5)
-    let _ = block_view(foot, rect(150.0, 12.0, 1.0, 16.0), white(1.0, 0.12))
-    symbol_view(foot, rect(162.0, 13.0, 14.0, 14.0), c"viewfinder", 12.0, REGULAR, white(0.58, 1.0))
-    set_prop(e, c"lcSize", label(foot, lit(c""), rect(182.0, 12.0, 120.0, 16.0), digits(12.0, REGULAR), white(0.78, 1.0)))
+    set_prop(e, c"lcHex", label(left, lit(c"#7256DB"), rect(38.0, 12.0, 66.0, 16.0), mono(12.0, MEDIUM), white(0.82, 1.0)))
+    let _ = keycap(left, c"Tab", 106.0, 9.5)
+    let _ = block_view(left, rect(150.0, 12.0, 1.0, 16.0), white(1.0, 0.12))
+    symbol_view(left, rect(162.0, 13.0, 14.0, 14.0), c"viewfinder", 12.0, REGULAR, white(0.58, 1.0))
+    set_prop(e, c"lcSize", label(left, lit(c""), rect(182.0, 12.0, 120.0, 16.0), digits(12.0, REGULAR), white(0.78, 1.0)))
     // Buttons go on last: a label above them would swallow the click.
-    let _ = hit_area(foot, rect(162.0, 7.0, 138.0, 26.0), e, c"actShowResizePopover:")
+    let _ = hit_area(left, rect(162.0, 7.0, 138.0, 26.0), e, c"actShowResizePopover:")
+    add(foot, left)
+    set_prop(e, c"lcLeft", left)
 
     // Zoom, and the way out.
-    let right = view_new(c"NSView", rect(b.w - 266.0, 0.0, 254.0, FOOT))
+    let right = view_new(c"NSView", rect(b.w - RIGHT_W, 0.0, 254.0, FOOT))
     stretch(right, STICK_RIGHT)
     icon_button(e, right, c"minus", c"Zoom Out (⌘-)", c"actZoomOut:", rect(0.0, 8.0, 24.0, 24.0))
     let zoom = label(right, lit(c""), rect(24.0, 12.0, 46.0, 16.0), digits(12.0, MEDIUM), white(0.84, 1.0))
@@ -169,6 +171,8 @@ priv fn build_foot(e: u64, root: u64, b: Rect) needs { Mac, macui.AppKit } {
     let _ = label(right, lit(c"Copy & Close"), rect(156.0, 12.0, 92.0, 16.0), font(12.0, MEDIUM), white(0.84, 1.0))
     let _ = hit_area(right, rect(112.0, 6.0, 138.0, 28.0), e, c"actEscCopyClose:")
     add(foot, right)
+    set_prop(e, c"lcRight", right)
+    build_settings(e, foot)
 }
 
 /// The tools in the order of their button tags.
@@ -226,42 +230,101 @@ priv fn build_dock(e: u64, root: u64, b: Rect) needs { Mac, macui.AppKit } {
 
 priv const SWATCHES: [str; 6] = ["#FF564C", "#FFB648", "#6BD9A7", "#78A4FF", "#FFFFFF", "#161619"]
 
-priv fn build_inspector(e: u64, root: u64, b: Rect) needs { Mac, macui.AppKit } {
-    let w = 220.0
-    let h = 160.0
-    let card = floating_card(rect(b.w - w - 18.0, b.h - TOP - h - 18.0, w, h), 0.46)
-    stretch(card, STICK_RIGHT + STICK_TOP)
-    set_prop(e, c"lcTitle", label(card, lit(c""), rect(16.0, h - 32.0, 144.0, 18.0), font(13.0, SEMIBOLD), white(0.94, 1.0)))
-    icon_button(e, card, c"ellipsis", c"All Tools (⌘K)", c"actOpenPalette:", rect(w - 36.0, h - 34.0, 24.0, 22.0))
+// The bar at the bottom: the colour and size on the left, the zoom and the way out on the right.
+priv const LEFT_W: f64 = 284.0
+priv const RIGHT_W: f64 = 266.0
+/// Only the zoom, with the way out pushed off the edge.
+priv const ZOOM_W: f64 = 102.0
 
+/// Colour, thickness and style of the tool in hand. `lay_out_foot` gives the pieces their place.
+priv fn build_settings(e: u64, foot: u64) needs { Mac, macui.AppKit } {
+    let host = view_new(c"NSView", rect(0.0, 0.0, 10.0, FOOT))
+    set_prop(e, c"lcTitle", label(host, lit(c""), Rect {}, font(12.0, SEMIBOLD), white(0.94, 1.0)))
+
+    let row = view_new(c"NSView", rect(0.0, 0.0, 133.0, FOOT))
     let swatches = new(c"NSMutableArray")
     for i in 0..SWATCHES.len() {
-        let s = hit_area(card, rect(16.0 + i.to_f64() * 33.2, h - 68.0, 22.0, 22.0), e, c"actPickSwatch:")
+        let s = hit_area(row, rect(i.to_f64() * 23.0, 11.0, 18.0, 18.0), e, c"actPickSwatch:")
         call1(s, c"setTag:", i)
         backdrop(s, ink(parse_hex(SWATCHES[i], ACCENT)))
-        round_layer(s, 11.0)
+        round_layer(s, 9.0)
         call1(swatches, c"addObject:", s)
     }
+    add(host, row)
+    set_prop(e, c"lcSwatchRow", row)
     set_prop(e, c"lcSwatches", swatches)
     mark_swatch(e, 0)
 
-    let slider = view_new(c"LancetSlider", rect(14.0, 56.0, 146.0, 22.0))
+    let slider = view_new(c"LancetSlider", rect(0.0, 9.0, 84.0, 22.0))
     set_real(slider, c"lcValue", 0.25)
     set_word(slider, c"lcEditor", e)
-    add(card, slider)
-    let points = label(card, lit(c"4 px"), rect(w - 56.0, 59.0, 40.0, 16.0), digits(12.0, MEDIUM), white(0.78, 1.0))
-    align(points, 2)
-    set_prop(e, c"lcStroke", points)
+    add(host, slider)
+    set_prop(e, c"lcSlider", slider)
+    set_prop(e, c"lcStroke", label(host, lit(c"4 px"), Rect {}, digits(12.0, MEDIUM), white(0.78, 1.0)))
 
     let seg = msg4(
         cls(c"NSSegmentedControl"), c"segmentedControlWithLabels:trackingMode:target:action:",
         array([lit(c"Straight"), lit(c"Curved"), lit(c"Double")]), 0, e, sel(c"actStyleSegmentChanged:"),
     )
-    call_rect(seg, c"setFrame:", rect(14.0, 15.0, w - 28.0, 28.0))
-    add(card, seg)
+    call1(seg, c"setControlSize:", 1)
+    call1(seg, c"setFont:", font(11.0, REGULAR))
+    add(host, seg)
     set_prop(e, c"lcStyle", seg)
-    set_prop(e, c"lcInspector", card)
-    add(root, card)
+    set_prop(e, c"lcSettings", host)
+    add(foot, host)
+}
+
+/// What there is to set about a tool, and whether its name has to be told: not when its button is lit.
+@derive(Copy)
+priv struct Knobs { pub name: bool = false, pub color: bool = true, pub size: bool = true, pub style: bool = false }
+priv fn knobs(t: ToolKind) -> Knobs {
+    match t {
+        .Arrow | .Text => Knobs { style: true }
+        .Blur => Knobs { name: true, color: false, style: true }
+        .Backdrop => Knobs { color: false, size: false, style: true }
+        .Select | .Crop => Knobs { color: false, size: false }
+        .Measure => Knobs { size: false }
+        .Spotlight => Knobs { name: true, color: false, size: false }
+        .Magnifier => Knobs { name: true, color: false }
+        .Highlighter | .Counter | .Oval | .Line => Knobs { name: true }
+        .Rect | .Pen => Knobs {}
+    }
+}
+/// Puts `piece` at `x` when it is wanted, and answers where the next one goes.
+priv fn place(piece: u64, wanted: bool, x: f64, y: f64, w: f64, h: f64, gap: f64) -> f64 needs { Mac, macui.AppKit } {
+    call1(piece, c"setHidden:", if wanted { 0 } else { 1 })
+    if !wanted { return x }
+    call_rect(piece, c"setFrame:", rect(x, y, w, h))
+    x + w + gap
+}
+/// Fits the settings between what else is in the bar. In a small window the rest makes way.
+priv fn lay_out_foot(e: u64) needs { Mac, macui.AppKit } {
+    let host = prop(e, c"lcSettings")
+    if host == 0 { return }
+    let k = knobs(canvas(prop(e, c"lcCanvas")).tool)
+    let title = prop(e, c"lcTitle")
+    let seg = prop(e, c"lcStyle")
+    let x = place(title, k.name, 0.0, 12.0, std.f64.ceil(size_of(title, c"fittingSize").x), 16.0, 14.0)
+    x = place(prop(e, c"lcSwatchRow"), k.color, x, 0.0, 133.0, FOOT, 10.0)
+    x = place(prop(e, c"lcSlider"), k.size, x, 9.0, 84.0, 22.0, 4.0)
+    x = place(prop(e, c"lcStroke"), k.size, x, 12.0, 36.0, 16.0, 10.0)
+    let s = size_of(seg, c"fittingSize")
+    x = place(seg, k.style, x, std.f64.floor((FOOT - s.y) * 0.5), std.f64.ceil(s.x), s.y, 10.0)
+    let w = x - 10.0
+
+    let all = bounds(msg(host, c"superview")).w
+    let from = 16.0
+    let rest = RIGHT_W
+    let alone = w > 0.0 && all < LEFT_W + w + RIGHT_W + 24.0
+    if alone {
+        if all < 16.0 + w + 12.0 + RIGHT_W { rest = ZOOM_W }
+    } else {
+        from = std.f64.clamp(std.f64.floor((all - w) * 0.5), LEFT_W + 12.0, std.f64.max(LEFT_W + 12.0, all - RIGHT_W - 12.0 - w))
+    }
+    call1(host, c"setHidden:", if w > 0.0 { 0 } else { 1 })
+    call1(prop(e, c"lcLeft"), c"setHidden:", if alone { 1 } else { 0 })
+    call_rect(host, c"setFrame:", rect(from, 0.0, std.f64.max(0.0, w), FOOT))
+    call_rect(prop(e, c"lcRight"), c"setFrame:", rect(all - rest, 0.0, 254.0, FOOT))
 }
 priv fn mark_swatch(e: u64, chosen: u64) needs { Mac, macui.AppKit } {
     let all = prop(e, c"lcSwatches")
@@ -311,17 +374,25 @@ pub fn show_color(e: u64, c: Rgba) needs { Mac, macui.AppKit } {
     backdrop(prop(e, c"lcDot"), ink(c))
     set_text(prop(e, c"lcHex"), format_hex_rgb(channel(c.r), channel(c.g), channel(c.b)))
 }
+// `lcFitted`: what the zoom follows when the window or the picture changes. 0 when somebody chose one.
+priv const WHOLE: u64 = 1
+priv const AS_OPENED: u64 = 2
+
 /// The zoom at which the whole picture shows in the window as it is now.
 priv fn fit_zoom(v: u64) -> f64 needs { Mac, macui.AppKit } {
     let s = scene_size(canvas(v).scene)
-    let b = bounds(v)
-    compute_fit_zoom(s.x, s.y, b.w - EDGE * 2.0, b.h - DOCK_ROOM - EDGE)
+    let room = canvas_room(v)
+    compute_fit_zoom(s.x, s.y, room.w, room.h)
 }
-priv fn fit(e: u64) needs { Mac, macui.AppKit } {
+priv fn fit(e: u64, how: u64) needs { Mac, macui.AppKit } {
     let v = prop(e, c"lcCanvas")
     let c = canvas(v)
-    c.zoom = fit_zoom(v)
-    set_word(e, c"lcFitted", 1)
+    let s = scene_size(c.scene)
+    let room = canvas_room(v)
+    let zoom = if how == WHOLE { fit_zoom(v) } else { compute_open_zoom(s.x, s.y, room.w, room.h) }
+    // What is at the top stays there.
+    zoom_around(v, mut c, zoom, pt(room.x, room.max_y()))
+    set_word(e, c"lcFitted", how)
     keep(v, move c)
 }
 /// Wraps the window around its picture again, unless somebody gave the window a size of their own.
@@ -347,7 +418,10 @@ priv fn refresh_numbers(e: u64) needs { Mac, macui.AppKit } {
         set_point(e, c"lcSeen", now)
         if prop(e, c"lcFitted") != 0 {
             rewrap(e)
-            fit(e)
+            let c = canvas(v)
+            c.look = Pt {}
+            keep(v, move c)
+            fit(e, prop(e, c"lcFitted"))
         }
     }
     let c = canvas(v)
@@ -355,12 +429,19 @@ priv fn refresh_numbers(e: u64) needs { Mac, macui.AppKit } {
     set_text(prop(e, c"lcSize"), "${round_i64(s.x)} × ${round_i64(s.y)} pt")
     set_text(prop(e, c"lcZoom"), "${round_i64(c.zoom * 100.0)}%")
 }
+/// Zooms around the middle of the window.
 pub fn zoom_to(e: u64, zoom: f64) needs { Mac, macui.AppKit } {
+    if e == 0 { return }
+    let room = canvas_room(prop(e, c"lcCanvas"))
+    zoom_at(e, zoom, pt(room.mid_x(), room.mid_y()))
+}
+/// Zooms around a point in the canvas.
+pub fn zoom_at(e: u64, zoom: f64, focus: Pt) needs { Mac, macui.AppKit } {
     if e == 0 { return }
     let v = prop(e, c"lcCanvas")
     let c = canvas(v)
     // A long page may need less than 15% to fit.
-    c.zoom = std.f64.clamp(zoom, std.f64.min(0.15, fit_zoom(v)), 6.0)
+    zoom_around(v, mut c, std.f64.clamp(zoom, std.f64.min(0.15, fit_zoom(v)), 6.0), focus)
     set_word(e, c"lcFitted", 0)
     keep(v, move c)
     refresh_numbers(e)
@@ -371,7 +452,6 @@ priv fn styles(seg: u64, names: [str], chosen: u64) needs { Mac, macui.AppKit } 
     call1(seg, c"setSegmentCount:", names.len())
     for i in 0..names.len() { call2(seg, c"setLabel:forSegment:", ns(names[i]), i) }
     call1(seg, c"setSelectedSegment:", chosen)
-    call1(seg, c"setHidden:", 0)
 }
 
 pub fn select_tool(e: u64, t: ToolKind) needs { Mac, macui.AppKit } {
@@ -393,24 +473,21 @@ pub fn select_tool(e: u64, t: ToolKind) needs { Mac, macui.AppKit } {
         call1(b, c"setContentTintColor:", if on { rgb(1.0, 0.45, 0.40, 1.0) } else { white(0.84, 1.0) })
     }
 
-    let show = t != .Select && t != .Crop
-    call1(prop(e, c"lcInspector"), c"setHidden:", if show { 0 } else { 1 })
-    if show {
-        set_text(prop(e, c"lcTitle"), tool_name(t))
-        let seg = prop(e, c"lcStyle")
-        match t {
-            .Arrow => styles(seg, ["Straight", "Curved", "Double"], c.arrow)
-            .Text => styles(seg, ["Badge", "Plain"], if c.badge { 0 } else { 1 })
-            .Blur => styles(seg, ["Blur", "Pix", "Erase"], c.blur)
-            .Backdrop => styles(seg, ["Wall", "Grad", "Off"], match c.scene.frame {
-                .Wallpaper => 0
-                .Gradient => 1
-                _ => 2
-            })
-            _ => call1(seg, c"setHidden:", 1)
-        }
+    set_text(prop(e, c"lcTitle"), tool_name(t))
+    let seg = prop(e, c"lcStyle")
+    match t {
+        .Arrow => styles(seg, ["Straight", "Curved", "Double"], c.arrow)
+        .Text => styles(seg, ["Badge", "Plain"], if c.badge { 0 } else { 1 })
+        .Blur => styles(seg, ["Blur", "Pix", "Erase"], c.blur)
+        .Backdrop => styles(seg, ["Wall", "Grad", "Off"], match c.scene.frame {
+            .Wallpaper => 0
+            .Gradient => 1
+            _ => 2
+        })
+        _ => {}
     }
     keep(v, move c)
+    lay_out_foot(e)
     refresh_numbers(e)
 }
 
@@ -511,7 +588,7 @@ pub fn lc_editor_action(this: u64, cmd: u64, sender: u64) {
         else if cmd == sel(c"actZoomOut:") { zoom_to(this, canvas(v).zoom / 1.25) }
         else if cmd == sel(c"actToggleZoom:") {
             if std.f64.abs(canvas(v).zoom - 1.0) < 0.03 {
-                fit(this)
+                fit(this, WHOLE)
                 refresh_numbers(this)
             } else {
                 zoom_to(this, 1.0)
@@ -532,8 +609,9 @@ pub fn lc_editor_action(this: u64, cmd: u64, sender: u64) {
         }
         else if cmd == sel(c"actResizeApply:") { resize_to(this, field_value(this, 101), field_value(this, 102)) }
         else if cmd == sel(c"windowDidResize:") {
+            lay_out_foot(this)
             if prop(this, c"lcFitted") != 0 {
-                fit(this)
+                fit(this, prop(this, c"lcFitted"))
                 refresh_numbers(this)
             }
             redraw(v)

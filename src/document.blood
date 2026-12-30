@@ -55,6 +55,18 @@ pub fn compute_fit_zoom(img_w: f64, img_h: f64, space_w: f64, space_h: f64) -> f
     std.f64.clamp(std.f64.min(space_w / img_w, space_h / img_h), 0.01, 1.0)
 }
 
+/// The zoom at which a picture opens. All of it shows, but a long page that would end up tiny opens as
+/// wide as it can be, to scroll through.
+pub fn compute_open_zoom(img_w: f64, img_h: f64, space_w: f64, space_h: f64) -> f64 {
+    let whole = compute_fit_zoom(img_w, img_h, space_w, space_h)
+    if whole >= 0.5 || img_h < img_w * 2.5 { return whole }
+    compute_fit_zoom(img_w, 1.0, space_w, space_h)
+}
+/// How far a picture of `size` can be scrolled in `space`, given how far somebody wants to.
+pub fn clamp_scroll(want: f64, size: f64, space: f64) -> f64 {
+    std.f64.clamp(want, 0.0, std.f64.max(0.0, size - space))
+}
+
 /// An editor window wrapped around its picture: as large as the picture and what surrounds it, no
 /// larger than the screen, and no smaller than its own buttons need.
 @derive(Copy, Eq)
@@ -62,7 +74,7 @@ pub struct Wrapped { pub w: f64, pub h: f64, pub zoom: f64 }
 pub fn wrap_picture(img_w: f64, img_h: f64, around_w: f64, around_h: f64, least: (f64, f64), most: (f64, f64)) -> Wrapped {
     let (least_w, least_h) = least
     let (most_w, most_h) = most
-    let zoom = compute_fit_zoom(img_w, img_h, most_w - around_w, most_h - around_h)
+    let zoom = compute_open_zoom(img_w, img_h, most_w - around_w, most_h - around_h)
     Wrapped {
         w: std.f64.max(least_w, std.f64.min(most_w, std.f64.ceil(img_w * zoom + around_w)))
         h: std.f64.max(least_h, std.f64.min(most_h, std.f64.ceil(img_h * zoom + around_h)))
