@@ -500,11 +500,9 @@ pub fn run_cli(req: CliRequest) -> u8 needs { Mac, macui.AppKit, std.sys.Stdio }
     match r.show {
         .Nothing => waiting = false
         .Editor(img, scale) => {
-            call1(app(), c"setActivationPolicy:", 0)
             open_editor(img, scale)
         }
         .Prefs(tab) => {
-            call1(app(), c"setActivationPolicy:", 0)
             show_prefs(tab)
         }
     }

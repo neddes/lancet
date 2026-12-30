@@ -95,7 +95,6 @@ priv struct FilesReply { pub ok: bool = true, pub files: Vec<str> = [] }
 pub fn self_shot(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     let dir = if req.target_path.is_empty() { "/tmp/lancet-shots" } else { req.target_path.clone() }
     make_dirs(dir)
-    call1(app(), c"setActivationPolicy:", 0)
     call1(app(), c"activateIgnoringOtherApps:", 1)
     let scale = screen_scale()
     let subject = live_subject(scale)

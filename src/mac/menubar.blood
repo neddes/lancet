@@ -275,8 +275,6 @@ pub fn lc_app_action(this: u64, cmd: u64, sender: u64) {
 @c_fn("lc_app_start")
 pub fn lc_app_start(this: u64, cmd: u64, note: u64) {
     provide { Mac, macui.AppKit } {
-        // An app like any other, so it is there under ⌘Tab.
-        call1(app(), c"setActivationPolicy:", 0)
         call4(
             msg(msg(cls(c"NSWorkspace"), c"sharedWorkspace"), c"notificationCenter"), c"addObserver:selector:name:object:",
             this, sel(c"otherAppInFront:"), constant(c"NSWorkspaceDidActivateApplicationNotification"), 0,
@@ -316,7 +314,7 @@ pub fn lc_app_reopen(this: u64, cmd: u64, sender: u64, has_visible: bool) -> boo
         true
     }
 }
-/// Opened from a launcher, the Dock or ⌘Tab: the last capture, or what there is to do when there is none.
+/// Show the last capture or the palette when a launcher reopens Lancet.
 priv fn welcome() needs { Mac, macui.AppKit } {
     if !show_last_capture() && !anything_open() { open_palette_anywhere() }
 }
@@ -361,6 +359,8 @@ pub fn install_classes() needs { Mac, macui.AppKit } {
 pub fn run_app() needs { Mac, macui.AppKit } {
     let pool = Mac.pool_push()
     let a = app()
+    // Accessory apps can focus the editor without joining the Dock or Command-Tab.
+    call1(a, c"setActivationPolicy:", 1)
     install_classes()
     let d = new(c"LancetApp")
     set_global(c"lcApp", d)
