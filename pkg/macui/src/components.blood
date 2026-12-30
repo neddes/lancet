@@ -467,7 +467,8 @@ priv const PILL_FACE: f64 = 11.5
 
 pub fn status_color(text: str) -> u64 needs { AppKit } {
     let low = std.text.lower(text)
-    if low.contains("cop") || low.contains("sav") || low.contains("enhanc") || low.contains("ready") || low.contains("done") {
+    let success = low.contains("cop") || low.contains("sav") || low.contains("enhanc") || low.contains("ready") || low.contains("done")
+    if success && !low.contains("fail") {
         col_green()
     } else {
         rgb(1.0, 0.34, 0.30, 1.0)

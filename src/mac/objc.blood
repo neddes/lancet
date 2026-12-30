@@ -73,6 +73,7 @@ pub extern service Mac {
     fn m4(o: u64, s: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "objc_msgSend"
     fn b0(o: u64, s: u64) -> bool = "objc_msgSend"
     fn b1(o: u64, s: u64, a: u64) -> bool = "objc_msgSend"
+    fn b2(o: u64, s: u64, a: u64, b: u64) -> bool = "objc_msgSend"
     fn b3(o: u64, s: u64, a: u64, b: u64, c: u64) -> bool = "objc_msgSend"
     fn b4(o: u64, s: u64, a: u64, b: u64, c: u64, d: u64) -> bool = "objc_msgSend"
     fn i0(o: u64, s: u64) -> i32 = "objc_msgSend"
@@ -250,6 +251,7 @@ pub extern service Mac {
     @c_symbol("lc_canvas_key") fn canvas_key_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("lc_canvas_action") fn canvas_action_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("lc_slider_mouse") fn slider_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_reset_result") fn reset_result_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("lc_editor_action") fn editor_action_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("lc_palette_action") fn palette_action_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("lc_pin_event") fn pin_event_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>

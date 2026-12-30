@@ -29,6 +29,7 @@ pub struct Canvas {
     pub edged: bool = false
     /// What the backdrop tool puts around the picture.
     pub framing: Frame = .Wallpaper
+    /// Only a click on an existing mark selects it. Placement leaves the picture clear.
     pub selected: Option<u64> = .None
     pub counter: i64 = 1
     pub dragging: bool = false
@@ -230,7 +231,7 @@ priv fn set_dimming(mut scene: Scene, dim: f64) {
         if scene.marks[j].kind == .Spotlight { scene.marks[j].dim = dim }
     }
 }
-/// Places a picture in the middle as a new, selected mark.
+/// Places a picture in the middle as a new mark.
 pub fn add_overlay(v: u64, img: u64) needs { Mac, macui.AppKit } {
     if img == 0 || v == 0 { return }
     select_tool(prop(v, c"lcEditor"), .Select)
@@ -245,7 +246,6 @@ pub fn add_overlay(v: u64, img: u64) needs { Mac, macui.AppKit } {
     let h = w * (s.y / std.f64.max(1.0, s.x))
     let from = pt((base.x - w) * 0.5, (base.y - h) * 0.5)
     c.scene.marks.push(Mark { kind: .Rect, from, to: pt(from.x + w, from.y + h), image: img })
-    c.selected = .Some(c.scene.marks.len() - 1)
     keep(v, move c)
 }
 pub fn paste_overlay(v: u64) -> bool needs { Mac, macui.AppKit } {
@@ -530,7 +530,6 @@ pub fn commit_text(v: u64) needs { Mac, macui.AppKit } {
         c.scene.marks.push(Mark {
             kind: .Text, from: c.text_at, color: c.color, stroke: c.stroke, filled: c.badge, text,
         })
-        c.selected = .Some(c.scene.marks.len() - 1)
     }
     keep(v, move c)
     refresh_tools(prop(v, c"lcEditor"))
@@ -656,7 +655,6 @@ priv fn press(v: u64, event: u64) needs { Mac, macui.AppKit } {
             fresh.number = c.counter
             c.counter += 1
             c.scene.marks.push(fresh)
-            c.selected = .Some(c.scene.marks.len() - 1)
         }
         .Measure => {
             c.hover = rulers_at(c.scene, p)
@@ -665,7 +663,6 @@ priv fn press(v: u64, event: u64) needs { Mac, macui.AppKit } {
                 fresh.across = across
                 fresh.down = down
                 c.scene.marks.push(fresh)
-                c.selected = .Some(c.scene.marks.len() - 1)
             }
         }
         .Crop => {
@@ -764,7 +761,6 @@ priv fn let_go(v: u64) needs { Mac, macui.AppKit } {
             remember(v, c.scene.marks)
             if d.kind == .Spotlight { set_dimming(mut c.scene, d.dim) }
             c.scene.marks.push(d.clone())
-            c.selected = .Some(c.scene.marks.len() - 1)
         } else if d.from == d.to && d.trail.is_empty() {
             // A click inside a focus area selects it. A drag there draws a new mark.
             if hit(c, d.from, true) is .Some((i, _)) {

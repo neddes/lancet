@@ -59,13 +59,11 @@ pub fn copy_image(image: u64, backing: f64) -> bool needs { Mac, macui.AppKit } 
     let board = msg(cls(c"NSPasteboard"), c"generalPasteboard")
     call(board, c"clearContents")
     if png != 0 {
-        call2(board, c"setData:forType:", png, constant(c"NSPasteboardTypePNG"))
-        return true
+        return Mac.b2(board, sel(c"setData:forType:"), png, constant(c"NSPasteboardTypePNG"))
     }
     let tiff = msg(rep, c"TIFFRepresentation")
     if tiff == 0 { return false }
-    call2(board, c"setData:forType:", tiff, constant(c"NSPasteboardTypeTIFF"))
-    true
+    Mac.b2(board, sel(c"setData:forType:"), tiff, constant(c"NSPasteboardTypeTIFF"))
 }
 pub fn copy_text(text: str) needs { Mac, macui.AppKit } {
     let board = msg(cls(c"NSPasteboard"), c"generalPasteboard")

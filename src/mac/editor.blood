@@ -42,8 +42,12 @@ priv fn icon_button(
 }
 priv fn action_button(
     e: u64, parent: u64, title: std.ffi.CStr, sym: std.ffi.CStr, primary: bool, action: std.ffi.CStr, r: Rect,
-) needs { macui.AppKit } {
-    let _ = macui.action_button(e, parent, title, sym, primary, action, mr(r))
+) needs { Mac, macui.AppKit } {
+    let b = macui.action_button(e, parent, title, sym, primary, action, mr(r))
+    set_prop(e, action, b)
+    set_prop(b, c"lcTitle", msg(b, c"title"))
+    set_prop(b, c"lcIcon", msg(b, c"image"))
+    set_prop(b, c"lcNormalColor", msg(layer(b), c"backgroundColor"))
 }
 
 // ---- Building the window ----
@@ -620,17 +624,46 @@ priv fn field_value(e: u64, tag: u64) -> f64 needs { Mac, macui.AppKit } {
 
 // ---- Results ----
 
+/// Each button has its own timer. A second click restarts its confirmation.
+priv fn show_result(b: u64, success: std.ffi.CStr, ok: bool) needs { Mac, macui.AppKit } {
+    call(prop(b, c"lcResetTimer"), c"invalidate")
+    call1(b, c"setTitle:", if ok { lit(success) } else { lit(c" Failed") })
+    call1(b, c"setImage:", icon(if ok { c"checkmark" } else { c"exclamationmark.triangle" }, 12.5, SEMIBOLD))
+    backdrop(b, if ok { rgb(0.06, 0.49, 0.30, 1.0) } else { rgb(0.71, 0.17, 0.14, 1.0) })
+    set_prop(b, c"lcResetTimer", Mac.d1m2(
+        cls(c"NSTimer"), sel(c"scheduledTimerWithTimeInterval:repeats:block:"), 1.5, 0,
+        block(Mac.reset_result_cb().raw(), b),
+    ))
+}
+
+@c_fn("lc_reset_result")
+pub fn lc_reset_result(block_ptr: u64, timer: u64) {
+    provide { Mac, macui.AppKit } {
+        let b = captured(block_ptr)
+        if prop(b, c"lcResetTimer") != timer { return }
+        call1(b, c"setTitle:", prop(b, c"lcTitle"))
+        call1(b, c"setImage:", prop(b, c"lcIcon"))
+        call1(layer(b), c"setBackgroundColor:", prop(b, c"lcNormalColor"))
+        set_prop(b, c"lcResetTimer", 0)
+    }
+}
+
 pub fn copy_result(e: u64, close: bool) needs { Mac, macui.AppKit } {
     if e == 0 { return }
     let v = prop(e, c"lcCanvas")
     let ok = copy_image(render_canvas(v), canvas(v).scene.scale)
-    if close { call(msg(e, c"window"), c"close") }
-    if ok { notify("Copied") }
+    if close && ok {
+        call(msg(e, c"window"), c"close")
+    } else {
+        show_result(prop(e, c"actCopy:"), c" Copied", ok)
+    }
+    notify(if ok { "Copied" } else { "Copy Failed" })
 }
 pub fn save_result(e: u64) needs { Mac, macui.AppKit } {
     if e == 0 { return }
     let v = prop(e, c"lcCanvas")
     let saved = save_image(render_canvas(v), canvas(v).scene.scale, "")
+    show_result(prop(e, c"actSave:"), c" Saved", !saved.is_empty())
     notify(if saved.is_empty() { "Save Failed" } else { "Saved" })
 }
 pub fn pin_result(e: u64) needs { Mac, macui.AppKit } {

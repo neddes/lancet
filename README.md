@@ -26,7 +26,7 @@ Click an annotation to select it. Drag the annotation to move it. Use the bottom
 - Click a label to edit its text. Press Return to finish.
 - Hold Option when you start drawing to put a new annotation over an existing one.
 
-The blue handles appear only in the editor.
+The blue handles appear when you click an existing annotation. Click an empty area to hide them.
 
 ---
 
