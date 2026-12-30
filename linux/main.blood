@@ -90,7 +90,11 @@ priv fn shoot(session: str, page: str, w: u32, h: u32, wait_ms: u32, full: bool,
         let height = field(size,"height")?.as_f64() ?? 0.0
         let x = 0.0
         let y = 0.0
-        if rect.len() == 4 { x = rect[0]
+        if rect.len() == 4 {
+            if rect[0]<0.0 || rect[1]<0.0 || rect[2]<1.0 || rect[3]<1.0 || rect[0]+rect[2]>width || rect[1]+rect[3]>height {
+                fail Usage { why:"capture rectangle is outside the page" }
+            }
+            x = rect[0]
             y = rect[1]
             width = rect[2]
             height = rect[3]
@@ -236,7 +240,8 @@ priv fn draw(mut a: Vec<str>, op: AnnotateOp, width: u32, height: u32, font: str
         }
     } else if k=="text" || k=="counter" {
         let label = if k=="counter" { "${op.counter}" } else { op.text.clone() }
-        if label.starts_with("@") || label.contains("%") { fail Usage { why:"unsupported label escape" } }
+        if label.starts_with("@") { fail Usage { why:"unsupported label escape" } }
+        label = std.text.replace(label,"%","%%")
         let size = 14.0+pen*1.5
         let tx = x
         let ty = y+size
@@ -290,6 +295,12 @@ priv fn annotate(req: CliRequest, tmp: str) -> str needs { std.sys.Env, std.sys.
     let dest = if req.out_path.is_empty() { "annotated-${std.perf.now_ns()}.png" } else { req.out_path.clone() }
     if dest == src || !dest.ends_with(".png") || src.starts_with("-") || src.starts_with("@") || src.contains(":") { fail Usage { why:"expected a local image and PNG output" } }
     let (w,h) = dimensions(run(magick,["identify","-format","%w,%h",src.clone()])?)?
+    if req.has_crop && (req.cx<0.0 || req.cy<0.0 || req.cw<1.0 || req.ch<1.0 || req.cx+req.cw>w.to_f64() || req.cy+req.ch>h.to_f64()) {
+        fail Usage { why:"crop rectangle is outside the image" }
+    }
+    if req.has_resize && (req.resize_w<1.0 || req.resize_h<1.0 || req.resize_w*req.resize_h>50000000.0) {
+        fail Usage { why:"expected a resize of 1 to 50 million pixels" }
+    }
     let bad = misplaced(req.ops.view_of(),w.to_f64(),h.to_f64())
     if !bad.is_empty() { fail Usage { why:bad } }
     let a: Vec<str> = [src.clone()]

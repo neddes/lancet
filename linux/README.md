@@ -24,3 +24,5 @@ lancet annotate title.png --pixelate 20,20,90,35 --blur 130,20,45,46 -o mask.png
 Expect 1440×900, 1440×1716 and 550×80 PNGs, readable text and an error for the last operation. Coordinates are 1× pixels. Wait time is in milliseconds. Use `--wait` for delayed content. A full-page capture uses the document size after waiting. It does not scroll to load lazy content. The maximum is 50 million pixels and 30,000 pixels high.
 
 Window and fullscreen modes refer to the browser viewport. A physical desktop, app selector, clipboard, wallpaper, interactive editor and native Mac OCR are unavailable. ImageMagick renders drawing operations, so text, blur and shapes can differ. Erase uses a uniform sampled fill. Use solid filled rectangles to cover sensitive data and inspect the output before sharing.
+
+Run `./linux/test.sh` after building to exercise browser capture, OCR, annotations and invalid input handling in a temporary directory. Capture and crop rectangles must fit inside the page or image.
