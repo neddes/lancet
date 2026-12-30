@@ -14,7 +14,7 @@ priv fn hero(mut v: web.View<web.NoMsg>) {
                 }
                 v.span { v =>
                     v.class("metric")
-                    v.el("strong") { v => v.text("0.9 MB") }
+                    v.el("strong") { v => v.text("1 MB") }
                     v.text(" binary")
                 }
                 v.a("#benchmarks") { v =>

@@ -3,99 +3,388 @@ namespace lancet
 // The full-screen picker: a frozen picture of the screen on which you drag an area or click a window.
 // Space switches between the two, Esc leaves.
 
-pub fn set_point(o: u64, key: std.ffi.CStr, p: Pt) needs { Mac } {
+pub fn set_point(o: u64, key: std.ffi.CStr, p: Pt) needs { Mac, macui.AppKit } {
     set_prop(o, key, Mac.p1(cls(c"NSValue"), sel(c"valueWithPoint:"), p))
 }
-pub fn point_prop(o: u64, key: std.ffi.CStr) -> Pt needs { Mac } { size_of(prop(o, key), c"pointValue") }
+pub fn point_prop(o: u64, key: std.ffi.CStr) -> Pt needs { Mac, macui.AppKit } { size_of(prop(o, key), c"pointValue") }
 
-/// Freezes the screen under the mouse and lets the user pick.
-pub fn pick(windows: bool, goal: Goal, target: u64) needs { Mac } {
-    let screen = screen_under_mouse()
+/// Puts the picker up on every display at once and freezes the picture underneath as it arrives.
+///
+/// Nothing here waits: the overlay shows over the live screen first, and the photo of each display and
+/// the list of windows land in it a moment later.
+pub fn pick(windows: bool, goal: Goal, target: u64) needs { Mac, macui.AppKit } {
     let job = new(c"NSObject")
     set_goal(job, goal, target)
-    if screen == 0 {
+    // One picker at a time: whoever still waits for an earlier one hears that it is off.
+    let earlier = end_picking()
+    if earlier != 0 { call_off(earlier) }
+    if count(screens()) == 0 {
         call_off(job)
         return
     }
+    set_global(c"lcPicking", job)
     set_word(job, c"lcWindows", if windows { 1 } else { 0 })
-    set_prop(job, c"lcScreen", screen)
+    let known = global(c"lcContent")
+    if known != 0 && knows_displays(known) { start_picking(job, known) }
     shareable(true, block(Mac.pick_content_cb().raw(), job))
+}
+/// Asks for the displays ahead of the first pick, which then has nothing left to wait for.
+/// ScreenCaptureKit only lists apps with a window on screen, so Lancet shows an invisible dot meanwhile.
+pub fn warm_picker() needs { Mac, macui.AppKit } {
+    if !Mac.can_capture_screen() { return }
+    let dot = window_new(c"NSPanel", rect(0.0, 0.0, 1.0, 1.0), 128)
+    call1(dot, c"setOpaque:", 0)
+    call1(dot, c"setBackgroundColor:", clear())
+    call1(dot, c"setHasShadow:", 0)
+    call1(dot, c"setIgnoresMouseEvents:", 1)
+    call1(dot, c"setAnimationBehavior:", 2)
+    call(dot, c"orderFrontRegardless")
+    set_global(c"lcDot", dot)
+    on_main_after(0.3, Mac.pick_warm_cb().raw(), 0)
+}
+@c_fn("lc_pick_warm")
+pub fn lc_pick_warm(b: u64) {
+    provide { Mac, macui.AppKit } { shareable(true, block(Mac.pick_content_cb().raw(), 0)) }
 }
 @c_fn("lc_pick_content")
 pub fn lc_pick_content(b: u64, content: u64, error: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let job = captured(b)
-        if error != 0 || content == 0 {
-            if error != 0 { on_main(Mac.capture_failed_cb().raw(), error) }
-            call_off(job)
+        let news = new(c"NSObject")
+        set_prop(news, c"lcJob", job)
+        set_prop(news, c"lcContent", content)
+        set_prop(news, c"lcError", error)
+        if content != 0 && job != 0 { set_prop(news, c"lcList", ordered_windows(content, 40.0, true)) }
+        on_main(Mac.pick_ready_cb().raw(), news)
+    }
+}
+@c_fn("lc_pick_ready")
+pub fn lc_pick_ready(b: u64) {
+    provide { Mac, macui.AppKit } {
+        let news = captured(b)
+        let job = prop(news, c"lcJob")
+        let content = prop(news, c"lcContent")
+        if content != 0 {
+            set_global(c"lcContent", content)
+            let me = own_app(content)
+            if me != 0 { set_global(c"lcMe", me) }
+        }
+        if job == 0 {
+            hide(global(c"lcDot"))
+            set_global(c"lcDot", 0)
             return
         }
-        let list = new(c"NSMutableArray")
-        let all = msg(content, c"windows")
-        let me = Mac.getpid()
-        for i in 0..count(all) {
-            let w = at(all, i)
-            if owner_pid(w) != me && is_normal_window(w, 40.0) { call1(list, c"addObject:", w) }
+        // Closed, or replaced by a newer pick, in the meantime.
+        if global(c"lcPicking") != job { return }
+        if content == 0 {
+            // With the picker up, the photos bring their own bad news.
+            if prop(job, c"lcStarted") == 0 {
+                report(prop(news, c"lcError"))
+                cancel_picking()
+            }
+            return
         }
-        set_prop(job, c"lcList", list)
-        shoot_screen_with(prop(job, c"lcScreen"), content, .PickArea, job)
+        set_prop(job, c"lcList", prop(news, c"lcList"))
+        if prop(job, c"lcStarted") == 0 {
+            start_picking(job, content)
+            return
+        }
+        let all = global_list(c"lcOverlays")
+        for i in 0..count(all) {
+            let v = msg(at(all, i), c"contentView")
+            if prop(v, c"lcJob") == job && prop(v, c"lcActive") != 0 { refresh(v) }
+        }
     }
 }
 
-pub fn close_overlays() needs { Mac } {
+priv fn display_for(content: u64, screen: u64) -> u64 needs { Mac, macui.AppKit } {
+    let all = msg(content, c"displays")
+    let want = display_id(screen)
+    for i in 0..count(all) { if msg(at(all, i), c"displayID").to_u32() == want { return at(all, i) } }
+    0
+}
+/// Whether `content` still describes the screens as they are now.
+priv fn knows_displays(content: u64) -> bool needs { Mac, macui.AppKit } {
+    let all = screens()
+    for i in 0..count(all) {
+        let d = display_for(content, at(all, i))
+        if d == 0 { return false }
+        let f = rect_of(at(all, i), c"frame")
+        if msg(d, c"width").to_i64() != round_i64(f.w) || msg(d, c"height").to_i64() != round_i64(f.h) { return false }
+    }
+    true
+}
+priv fn own_app(content: u64) -> u64 needs { Mac, macui.AppKit } {
+    let all = msg(content, c"applications")
+    let me = Mac.getpid()
+    for i in 0..count(all) { if Mac.i0(at(all, i), sel(c"processID")) == me { return at(all, i) } }
+    0
+}
+
+/// Asks for a photo of every display, and shows the overlays without waiting for them.
+priv fn start_picking(job: u64, content: u64) needs { Mac, macui.AppKit } {
+    set_word(job, c"lcStarted", 1)
+    let me = global(c"lcMe")
+    let mouse = size_of(cls(c"NSEvent"), c"mouseLocation")
+    let under = screen_under_mouse()
+    let all = screens()
+    let open = global_list(c"lcOverlays")
+    for i in 0..count(all) {
+        let s = at(all, i)
+        let d = display_for(content, s)
+        if d == 0 { continue }
+        let v = overlay_view(job, s, mouse, s == under)
+        let c = stream_config(msg(d, c"width").to_f64(), msg(d, c"height").to_f64(), scale_of(s))
+        call1(c, c"setScalesToFit:", 0)
+        let filter = if me != 0 { display_filter_without_app(d, me) } else { display_filter(d, own_windows(content)) }
+        shoot(filter, c, block(Mac.pick_screen_image_cb().raw(), v))
+        call1(open, c"addObject:", overlay_panel(v, s))
+    }
+    if count(open) == 0 {
+        cancel_picking()
+        return
+    }
+    grab_keys()
+    // Only a photo that leaves out Lancet itself can be taken with the overlay already up.
+    if me != 0 { for i in 0..count(open) { call(at(open, i), c"orderFrontRegardless") } }
+    call(msg(cls(c"NSCursor"), c"crosshairCursor"), c"set")
+}
+@c_fn("lc_pick_screen_image")
+pub fn lc_pick_screen_image(b: u64, cg: u64, error: u64) {
+    provide { Mac, macui.AppKit } {
+        let v = captured(b)
+        if error != 0 { set_prop(v, c"lcError", error) } else { set_prop(v, c"lcShot", cg) }
+        on_main(Mac.pick_screen_done_cb().raw(), v)
+    }
+}
+@c_fn("lc_pick_screen_done")
+pub fn lc_pick_screen_done(b: u64) {
+    provide { Mac, macui.AppKit } {
+        let v = captured(b)
+        let panel = msg(v, c"window")
+        let open = global_list(c"lcOverlays")
+        // Closed, or replaced by a newer pick, before its photo came.
+        if panel == 0 || !flag1(open, c"containsObject:", panel) { return }
+        let shot = prop(v, c"lcShot")
+        if shot == 0 {
+            hide(panel)
+            call1(open, c"removeObject:", panel)
+            // The display in use, or the last one: nothing left to pick from.
+            if count(open) == 0 || prop(v, c"lcActive") != 0 || prop(v, c"lcEager") != 0 {
+                report(prop(v, c"lcError"))
+                cancel_picking()
+            }
+            return
+        }
+        still_begin()
+        call1(prop(v, c"lcBack"), c"setContents:", shot)
+        still_end()
+        // Nothing shows through any more, so what is underneath needn't be drawn.
+        call1(panel, c"setOpaque:", 1)
+        if !flag(panel, c"isVisible") { call(panel, c"orderFrontRegardless") }
+        // Taking the keyboard closes open menus, so only once they are in the picture.
+        if prop(v, c"lcActive") != 0 { take_keys(v) }
+        if prop(v, c"lcEager") != 0 { pick_area(v, rect_prop(v, c"lcEagerRect")) }
+    }
+}
+
+/// Takes the picker down and answers its job, or 0 when there was none. The job still has to be told.
+priv fn end_picking() -> u64 needs { Mac, macui.AppKit } {
+    let job = global(c"lcPicking")
+    if job == 0 { return 0 }
+    let _ = Mac.autorelease(Mac.retain(job))
+    set_global(c"lcPicking", 0)
+    let_go_of_keys()
     let all = global_list(c"lcOverlays")
     for i in 0..count(all) { hide(at(all, i)) }
     call(all, c"removeAllObjects")
+    call(msg(cls(c"NSCursor"), c"arrowCursor"), c"set")
     call(cls(c"NSCursor"), c"unhide")
+    job
+}
+/// Takes the picker down without a picture.
+priv fn cancel_picking() needs { Mac, macui.AppKit } {
+    let job = end_picking()
+    if job == 0 { return }
+    give_back()
+    call_off(job)
 }
 
-pub fn open_overlay(job: u64, cg: u64) needs { Mac } {
-    close_overlays()
-    let screen = prop(job, c"lcScreen")
-    let f = rect_of(screen, c"frame")
-    let p = window_new(c"LancetKeyPanel", f, 0)
+/// Esc and Space belong to the picker from the moment it shows, but the keyboard only follows once the
+/// photo is there: taking it sooner would close the menu somebody wants a picture of.
+priv fn grab_keys() needs { Mac, macui.AppKit } {
+    // Without the app running nobody would hear them.
+    if global(c"lcKeyHandler") == 0 { return }
+    let held = global_list(c"lcPickKeys")
+    for code in [KEY_ESC, KEY_SPACE] {
+        let handle = hold_key(code.to_u32(), 0, PICK_KEYS + code)
+        if handle != 0 { call1(held, c"addObject:", boxed_int(handle)) }
+    }
+}
+priv fn let_go_of_keys() needs { Mac, macui.AppKit } {
+    let held = global_list(c"lcPickKeys")
+    for i in 0..count(held) { let _ = Mac.unregister_hotkey(msg(at(held, i), c"longValue")) }
+    call(held, c"removeAllObjects")
+}
+/// Hotkeys with this and up are keys held for the picker.
+pub const PICK_KEYS: u64 = 1000
+pub fn picker_key(code: u64) needs { Mac, macui.AppKit } {
+    let job = global(c"lcPicking")
+    if job == 0 { return }
+    if code == KEY_ESC {
+        cancel_picking()
+    } else if code == KEY_SPACE && prop(job, c"lcBusy") == 0 {
+        set_word(job, c"lcWindows", 1 - prop(job, c"lcWindows"))
+        let all = global_list(c"lcOverlays")
+        for i in 0..count(all) {
+            let ov = msg(at(all, i), c"contentView")
+            if ov != 0 { refresh(ov) }
+        }
+    }
+}
+
+priv fn overlay_panel(v: u64, screen: u64) -> u64 needs { Mac, macui.AppKit } {
+    let p = window_new(c"LancetKeyPanel", rect_of(screen, c"frame"), 128)
     call1(p, c"setLevel:", 1000)
-    call1(p, c"setOpaque:", 1)
+    call1(p, c"setOpaque:", 0)
+    call1(p, c"setBackgroundColor:", clear())
     call1(p, c"setHasShadow:", 0)
+    call1(p, c"setHidesOnDeactivate:", 0)
+    call1(p, c"setAnimationBehavior:", 2)
     call1(p, c"setCollectionBehavior:", 257)
-    let v = view_new(c"LancetOverlay", rect(0.0, 0.0, f.w, f.h))
-    set_prop(v, c"lcJob", job)
-    set_prop(v, c"lcShot", cg)
-    set_prop(v, c"lcImage", image_from_cg(cg, real(job, c"lcScale")))
-    let mouse = size_of(cls(c"NSEvent"), c"mouseLocation")
-    set_point(v, c"lcMouse", pt(mouse.x - f.x, mouse.y - f.y))
-    set_word(v, c"lcWindows", prop(job, c"lcWindows"))
-    if prop(v, c"lcWindows") != 0 { hover(v) }
     call1(p, c"setContentView:", v)
-    call1(global_list(c"lcOverlays"), c"addObject:", p)
-    bring_forward(p)
-    call1(p, c"makeFirstResponder:", v)
+    p
+}
+/// Only the active app may change the pointer, so Lancet steps in front for as long as the picker is up.
+priv fn take_keys(v: u64) needs { Mac, macui.AppKit } {
+    // `isActive` lags behind; asking who is in front can't mistake Lancet for somebody else.
+    let front = msg(msg(cls(c"NSWorkspace"), c"sharedWorkspace"), c"frontmostApplication")
+    if front == 0 || Mac.i0(front, sel(c"processIdentifier")) != Mac.getpid() {
+        set_global(c"lcWas", front)
+        set_global_word(c"lcStepped", 1)
+        set_global(c"lcSteppedAt", boxed(uptime()))
+        call1(app(), c"activateIgnoringOtherApps:", 1)
+    }
+    let win = msg(v, c"window")
+    call(win, c"makeKeyWindow")
+    call1(win, c"makeFirstResponder:", v)
     call(msg(cls(c"NSCursor"), c"crosshairCursor"), c"set")
+}
+
+priv fn uptime() -> f64 needs { Mac, macui.AppKit } { num(msg(cls(c"NSProcessInfo"), c"processInfo"), c"systemUptime") }
+/// Whether Lancet has just come to the front for the picker, and not because somebody opened it.
+pub fn stepped_in_itself() -> bool needs { Mac, macui.AppKit } {
+    let when = global(c"lcSteppedAt")
+    when != 0 && uptime() - num(when, c"doubleValue") < 1.0
+}
+
+/// Puts the app that was in front before the picker back there.
+priv fn give_back() needs { Mac, macui.AppKit } {
+    if global(c"lcStepped") == 0 { return }
+    set_global_word(c"lcStepped", 0)
+    to_last_app()
+}
+/// Puts whichever app was in front before Lancet back there.
+pub fn to_last_app() needs { Mac, macui.AppKit } {
+    let was = global(c"lcWas")
+    if was == 0 { return }
+    call1(app(), c"yieldActivationToApplication:", was)
+    call1(was, c"activateWithOptions:", 0)
+}
+/// Whether what was picked ends up in an editor window, which wants to be in front itself.
+priv fn stays_in_front(goal: Goal, area: bool) -> bool needs { Mac, macui.AppKit } {
+    let s = cfg()
+    goal == .Editor && s.after_show && !(area && s.after_area_crop == "thumbnail")
 }
 
 // ---- The view ----
 
-/// A window's place on this screen. ScreenCaptureKit counts from the top left of the first screen.
-priv fn window_place(v: u64, window: u64) -> Rect needs { Mac } {
+// The overlay is a handful of plain layers that the GPU puts together: the photo, four dark panes
+// around whatever is lit, a frame, two hairlines and a small label. Following the mouse only moves
+// them; the photo, up to 60 MB on a 5K screen, is never drawn again.
+
+/// Layers glide to where they are put unless told not to.
+priv fn still_begin() needs { Mac, macui.AppKit } {
+    call(cls(c"CATransaction"), c"begin")
+    call1(cls(c"CATransaction"), c"setDisableActions:", 1)
+}
+priv fn still_end() needs { Mac, macui.AppKit } { call(cls(c"CATransaction"), c"commit") }
+
+priv fn pane(root: u64, color: u64) -> u64 needs { Mac, macui.AppKit } {
+    let l = msg(cls(c"CALayer"), c"layer")
+    if color != 0 { call1(l, c"setBackgroundColor:", msg(color, c"CGColor")) }
+    call1(root, c"addSublayer:", l)
+    l
+}
+priv fn overlay_view(job: u64, screen: u64, mouse: Pt, active: bool) -> u64 needs { Mac, macui.AppKit } {
+    let f = rect_of(screen, c"frame")
+    let v = view_new(c"LancetOverlay", rect(0.0, 0.0, f.w, f.h))
+    set_prop(v, c"lcJob", job)
+    set_prop(v, c"lcScreen", screen)
+    set_real(v, c"lcScale", scale_of(screen))
+    set_point(v, c"lcMouse", pt(mouse.x - f.x, mouse.y - f.y))
+    set_word(v, c"lcActive", if active { 1 } else { 0 })
+
+    let root = layer(v)
+    let back = pane(root, 0)
+    call_rect(back, c"setFrame:", bounds(v))
+    set_prop(v, c"lcBack", back)
+    let dark = new(c"NSMutableArray")
+    for _ in 0..4 { call1(dark, c"addObject:", pane(root, white(0.0, 0.32))) }
+    set_prop(v, c"lcDark", dark)
+    set_prop(v, c"lcFrame", pane(root, 0))
+    set_prop(v, c"lcRow", pane(root, white(1.0, 0.55)))
+    set_prop(v, c"lcColumn", pane(root, white(1.0, 0.55)))
+    let tip = view_new(c"LancetHint", Rect {})
+    call_num(layer(tip), c"setZPosition:", 10.0)
+    add(v, tip)
+    set_prop(v, c"lcTip", tip)
+    refresh(v)
+    v
+}
+
+/// A window's place on this overlay's screen. ScreenCaptureKit counts from the top left of the primary screen.
+priv fn window_place(v: u64, window: u64) -> Rect needs { Mac, macui.AppKit } {
     let main = first(screens())
     let high = if main == 0 { 900.0 } else { rect_of(main, c"frame").h }
     let w = rect_of(window, c"frame")
-    let s = rect_of(prop(prop(v, c"lcJob"), c"lcScreen"), c"frame")
+    let s = rect_of(prop(v, c"lcScreen"), c"frame")
     rect(w.x - s.x, high - (w.y + w.h) - s.y, w.w, w.h)
 }
-priv fn hover(v: u64) needs { Mac } {
+priv fn hover(v: u64) needs { Mac, macui.AppKit } {
     let all = prop(prop(v, c"lcJob"), c"lcList")
     let mouse = point_prop(v, c"lcMouse")
-    let found = 0
+    let found: u64 = 0
     for i in 0..count(all) {
-        if window_place(v, at(all, i)).has(mouse) {
-            found = at(all, i)
+        let w = at(all, i)
+        if window_place(v, w).has(mouse) {
+            found = w
             break
         }
     }
     set_prop(v, c"lcHover", found)
 }
-priv fn selection(v: u64) -> Rect needs { Mac } {
+priv fn activate_overlay(v: u64) needs { Mac, macui.AppKit } {
+    if prop(v, c"lcActive") != 0 { return }
+    let all = global_list(c"lcOverlays")
+    for i in 0..count(all) {
+        let ov = msg(at(all, i), c"contentView")
+        if ov != 0 && ov != v && prop(ov, c"lcActive") != 0 {
+            set_word(ov, c"lcActive", 0)
+            set_prop(ov, c"lcHover", 0)
+            arrange(ov)
+        }
+    }
+    set_word(v, c"lcActive", 1)
+    if prop(v, c"lcShot") != 0 { take_keys(v) }
+}
+/// Finds the window under the mouse again and puts every layer in its place.
+priv fn refresh(v: u64) needs { Mac, macui.AppKit } {
+    if prop(v, c"lcEager") != 0 { return }
+    if prop(v, c"lcActive") != 0 && prop(prop(v, c"lcJob"), c"lcWindows") != 0 { hover(v) } else { set_prop(v, c"lcHover", 0) }
+    arrange(v)
+}
+priv fn selection(v: u64) -> Rect needs { Mac, macui.AppKit } {
     let a = point_prop(v, c"lcStart")
     let b = point_prop(v, c"lcMouse")
     rect(
@@ -105,27 +394,26 @@ priv fn selection(v: u64) -> Rect needs { Mac } {
         std.f64.round(std.f64.abs(b.y - a.y)),
     )
 }
-priv fn leave(v: u64) needs { Mac } {
-    let job = Mac.autorelease(Mac.retain(prop(v, c"lcJob")))
-    close_overlays()
-    call_off(job)
-}
-
 @c_fn("lc_overlay_mouse")
 pub fn lc_overlay_mouse(this: u64, cmd: u64, event: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         // Closing the overlay drops the last reference to this view while it is still at work.
         let _ = Mac.autorelease(Mac.retain(this))
         if cmd == sel(c"rightMouseDown:") {
-            leave(this)
+            cancel_picking()
             return
         }
-        let windows = prop(this, c"lcWindows") != 0
+        let job = prop(this, c"lcJob")
+        // The choice is made; only the photo is still to come.
+        if global(c"lcPicking") != job || prop(job, c"lcEagerly") != 0 { return }
+        let windows = prop(job, c"lcWindows") != 0
         let dragging = prop(this, c"lcDragging") != 0
         if cmd == sel(c"mouseMoved:") {
+            activate_overlay(this)
             set_point(this, c"lcMouse", event_point(this, event))
             if windows { hover(this) }
         } else if cmd == sel(c"mouseDown:") {
+            activate_overlay(this)
             set_point(this, c"lcMouse", event_point(this, event))
             if windows {
                 hover(this)
@@ -133,6 +421,7 @@ pub fn lc_overlay_mouse(this: u64, cmd: u64, event: u64) {
                 return
             }
             set_word(this, c"lcDragging", 1)
+            set_word(job, c"lcBusy", 1)
             set_point(this, c"lcStart", event_point(this, event))
         } else {
             if !dragging { return }
@@ -141,31 +430,41 @@ pub fn lc_overlay_mouse(this: u64, cmd: u64, event: u64) {
                 set_word(this, c"lcDragging", 0)
                 let r = selection(this)
                 if r.w >= 4.0 && r.h >= 4.0 {
-                    pick_area(this, r)
+                    // Faster than the camera: the photo finishes this when it arrives.
+                    if prop(this, c"lcShot") == 0 {
+                        set_rect(this, c"lcEagerRect", r)
+                        set_word(this, c"lcEager", 1)
+                        set_word(job, c"lcEagerly", 1)
+                    } else {
+                        pick_area(this, r)
+                    }
                     return
                 }
+                set_word(job, c"lcBusy", 0)
             }
         }
-        redraw(this)
+        arrange(this)
     }
 }
 
-priv fn pick_window(v: u64) needs { Mac } {
+priv fn pick_window(v: u64) needs { Mac, macui.AppKit } {
     let job = Mac.autorelease(Mac.retain(prop(v, c"lcJob")))
     let window = Mac.autorelease(Mac.retain(prop(v, c"lcHover")))
+    let screen = prop(v, c"lcScreen")
     let goal = goal_of(job)
-    close_overlays()
+    let _ = end_picking()
+    if stays_in_front(goal, false) { set_global_word(c"lcStepped", 0) } else { give_back() }
     if goal == .Scroll {
         capture_scrolling()
     } else {
-        shoot_window(window, prop(job, c"lcScreen"), goal, prop(job, c"lcTarget"))
+        shoot_window(window, screen, goal, prop(job, c"lcTarget"))
     }
 }
 
-priv fn pick_area(v: u64, r: Rect) needs { Mac } {
+priv fn pick_area(v: u64, r: Rect) needs { Mac, macui.AppKit } {
     let job = Mac.autorelease(Mac.retain(prop(v, c"lcJob")))
-    let screen = prop(job, c"lcScreen")
-    let scale = real(job, c"lcScale")
+    let screen = prop(v, c"lcScreen")
+    let scale = real(v, c"lcScale")
     let f = rect_of(screen, c"frame")
     let area = r.offset(f.x, f.y)
     let crop = crop_screen(prop(v, c"lcShot"), screen, area, scale)
@@ -178,7 +477,8 @@ priv fn pick_area(v: u64, r: Rect) needs { Mac } {
     set_global(c"lcLastArea", again)
 
     let goal = goal_of(job)
-    close_overlays()
+    let _ = end_picking()
+    if stays_in_front(goal, true) { set_global_word(c"lcStepped", 0) } else { give_back() }
     if img == 0 {
         call_off(job)
     } else if goal == .Scroll {
@@ -190,16 +490,9 @@ priv fn pick_area(v: u64, r: Rect) needs { Mac } {
 
 @c_fn("lc_overlay_key")
 pub fn lc_overlay_key(this: u64, cmd: u64, event: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let _ = Mac.autorelease(Mac.retain(this))
-        let code = key_code(event)
-        if code == KEY_ESC {
-            leave(this)
-        } else if code == KEY_SPACE && prop(this, c"lcDragging") == 0 && count(prop(prop(this, c"lcJob"), c"lcList")) > 0 {
-            set_word(this, c"lcWindows", 1 - prop(this, c"lcWindows"))
-            if prop(this, c"lcWindows") != 0 { hover(this) }
-            redraw(this)
-        }
+        picker_key(key_code(event))
     }
 }
 pub const KEY_ESC: u64 = 53
@@ -210,10 +503,10 @@ pub const KEY_ENTER: u64 = 76
 pub const KEY_DELETE: u64 = 51
 pub const KEY_FORWARD_DELETE: u64 = 117
 /// `keyCode` is 16 bits wide; the rest of the register is noise.
-pub fn key_code(event: u64) -> u64 needs { Mac } { msg(event, c"keyCode") % 65536 }
+pub fn key_code(event: u64) -> u64 needs { Mac, macui.AppKit } { msg(event, c"keyCode") % 65536 }
 
 /// Follows the mouse over the whole view. `always` also when the window isn't in front.
-pub fn track_mouse(v: u64, always: bool) needs { Mac } {
+pub fn track_mouse(v: u64, always: bool) needs { Mac, macui.AppKit } {
     let old = msg(msg(v, c"trackingAreas"), c"copy")
     let _ = Mac.autorelease(old)
     for i in 0..count(old) { call1(v, c"removeTrackingArea:", at(old, i)) }
@@ -224,87 +517,137 @@ pub fn track_mouse(v: u64, always: bool) needs { Mac } {
 }
 @c_fn("lc_overlay_track")
 pub fn lc_overlay_track(this: u64, cmd: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         call_super(c"LancetOverlay", this, cmd)
         track_mouse(this, true)
     }
 }
 
-priv fn hint(v: u64, text: str, x: f64, y: f64) needs { Mac } {
-    let style = attrs(digits(12.0, MEDIUM), plain_white())
+/// Shows `text` near a point, kept on screen. Empty text hides it.
+priv fn hint(v: u64, text: str, x: f64, y: f64) needs { Mac, macui.AppKit } {
+    let tip = prop(v, c"lcTip")
+    call1(tip, c"setHidden:", if text.is_empty() { 1 } else { 0 })
+    if text.is_empty() { return }
     let t = ns(text)
-    let s = measure(t, style)
     let b = bounds(v)
-    let w = s.x + 18.0
-    let h = s.y + 10.0
-    let left = std.f64.max(8.0, if x + w > b.w - 8.0 { b.w - w - 8.0 } else { x })
-    let low = std.f64.max(8.0, if y + h > b.h - 8.0 { b.h - h - 8.0 } else { y })
-    pill(rect(left, low, w, h), 7.0, white(0.08, 0.84), white(1.0, 0.18), 0.75)
-    draw_text(t, left + 9.0, low + 5.0, style)
+    let s = rect_of(tip, c"frame")
+    if !flag1(t, c"isEqualToString:", prop(tip, c"lcText")) {
+        let size = measure(t, hint_style())
+        s.w = std.f64.ceil(size.x) + 18.0
+        s.h = std.f64.ceil(size.y) + 10.0
+        set_prop(tip, c"lcText", t)
+        redraw(tip)
+    }
+    s.x = std.f64.round(std.f64.max(8.0, std.f64.min(x, b.w - s.w - 8.0)))
+    s.y = std.f64.round(std.f64.max(8.0, std.f64.min(y, b.h - s.h - 8.0)))
+    call_rect(tip, c"setFrame:", s)
 }
-
-@c_fn("lc_overlay_draw")
-pub fn lc_overlay_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
-    provide { Mac } {
-        let b = bounds(this)
-        let img = prop(this, c"lcImage")
-        let mouse = point_prop(this, c"lcMouse")
-        if img != 0 { draw_image(img, b, Rect {}, COPY) }
-        fill_with(white(0.0, 0.32))
-        Mac.rect_fill_op(b, OVER)
-
-        if prop(this, c"lcWindows") != 0 {
-            let w = prop(this, c"lcHover")
-            if w == 0 {
-                hint(this, "Hover a window & click to capture  •  Space: Area  •  Esc: Cancel", mouse.x + 16.0, mouse.y - 34.0)
-                return
-            }
-            let r = window_place(this, w)
-            if img != 0 { draw_image(img, r, r, COPY) }
-            pill(r, 10.0, rgb(0.06, 0.48, 0.99, 0.16), rgb(0.16, 0.58, 1.0, 0.95), 2.5)
-            let named = text_of(msg(msg(w, c"owningApplication"), c"applicationName"))
-            let who = if named.is_empty() { "Window" } else { named }
-            hint(this, "$who  •  ${round_i64(r.w)}×${round_i64(r.h)}  •  Click to capture", r.mid_x() - 110.0, r.mid_y() - 14.0)
-            return
-        }
-
-        if prop(this, c"lcDragging") != 0 {
-            let r = selection(this)
-            if r.w > 1.0 && r.h > 1.0 && img != 0 {
-                draw_image(img, r, r, COPY)
-                stroke_with(white(1.0, 0.92))
-                let box = rect_path(r.inset(0.5, 0.5))
-                width(box, 1.25)
-                stroke(box)
-                hint(this, "${round_i64(r.w)} × ${round_i64(r.h)}", r.x, r.max_y() + 8.0)
-            }
-        } else if cfg().show_crosshair {
-            let x = std.f64.round(mouse.x) + 0.5
-            let y = std.f64.round(mouse.y) + 0.5
-            let p = path()
-            move_to(p, 0.0, y)
-            line_to(p, b.w, y)
-            move_to(p, x, 0.0)
-            line_to(p, x, b.h)
-            stroke_with(white(1.0, 0.55))
-            width(p, 1.0)
-            stroke(p)
-            let more = if count(prop(prop(this, c"lcJob"), c"lcList")) > 0 { "  •  Space: Window" } else { "" }
-            let where = "${round_i64(mouse.x)}, ${round_i64(b.h - mouse.y)}"
-            hint(this, "$where  •  Drag to capture$more", mouse.x + 16.0, mouse.y - 34.0)
-        }
+priv fn hint_style() -> u64 needs { Mac, macui.AppKit } {
+    if global(c"lcHintStyle") == 0 { set_global(c"lcHintStyle", attrs(digits(12.0, MEDIUM), plain_white())) }
+    global(c"lcHintStyle")
+}
+@c_fn("lc_hint_draw")
+pub fn lc_hint_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
+    provide { Mac, macui.AppKit } {
+        pill(bounds(this).inset(0.5, 0.5), 7.0, white(0.08, 0.84), white(1.0, 0.18), 0.75)
+        draw_text(prop(this, c"lcText"), 9.0, 5.0, hint_style())
     }
 }
 
-pub fn install_capture_classes() needs { Mac } {
+/// Darkens everything but `lit`.
+priv fn dim_around(v: u64, lit: Rect) needs { Mac, macui.AppKit } {
+    let b = bounds(v)
+    let r = lit.overlap(b)
+    let dark = prop(v, c"lcDark")
+    let place: [Rect; 4] = [
+        rect(0.0, 0.0, b.w, r.y), rect(0.0, r.max_y(), b.w, b.h - r.max_y()),
+        rect(0.0, r.y, r.x, r.h), rect(r.max_x(), r.y, b.w - r.max_x(), r.h),
+    ]
+    for i in 0u64..4 { call_rect(at(dark, i), c"setFrame:", place[i]) }
+}
+/// The line around what is lit; `radius`, `line` and colours differ for an area and a window.
+priv fn frame_around(v: u64, r: Rect, radius: f64, line: f64, edge: u64, inside: u64) needs { Mac, macui.AppKit } {
+    let l = prop(v, c"lcFrame")
+    call1(l, c"setHidden:", 0)
+    call_rect(l, c"setFrame:", r)
+    call_num(l, c"setCornerRadius:", radius)
+    call_num(l, c"setBorderWidth:", line)
+    call1(l, c"setBorderColor:", msg(edge, c"CGColor"))
+    call1(l, c"setBackgroundColor:", msg(inside, c"CGColor"))
+}
+
+/// Puts the layers where the mouse, the drag and the mode want them.
+priv fn arrange(v: u64) needs { Mac, macui.AppKit } {
+    still_begin()
+    arrange_layers(v)
+    still_end()
+}
+priv fn arrange_layers(v: u64) needs { Mac, macui.AppKit } {
+    let b = bounds(v)
+    let mouse = point_prop(v, c"lcMouse")
+    let row = prop(v, c"lcRow")
+    let column = prop(v, c"lcColumn")
+    call1(row, c"setHidden:", 1)
+    call1(column, c"setHidden:", 1)
+    call1(prop(v, c"lcFrame"), c"setHidden:", 1)
+    if prop(v, c"lcActive") == 0 {
+        dim_around(v, Rect {})
+        hint(v, "", 0.0, 0.0)
+        return
+    }
+
+    if prop(prop(v, c"lcJob"), c"lcWindows") != 0 {
+        let w = prop(v, c"lcHover")
+        if w == 0 {
+            dim_around(v, Rect {})
+            hint(v, "Hover a window & click to capture  •  Space: Area  •  Esc: Cancel", mouse.x + 16.0, mouse.y - 34.0)
+            return
+        }
+        let r = window_place(v, w)
+        dim_around(v, r)
+        frame_around(v, r.inset(-1.25, -1.25), 11.25, 2.5, rgb(0.16, 0.58, 1.0, 0.95), rgb(0.06, 0.48, 0.99, 0.16))
+        let named = text_of(msg(msg(w, c"owningApplication"), c"applicationName"))
+        let who = if named.is_empty() { "Window" } else { named }
+        hint(v, "$who  •  ${round_i64(r.w)}×${round_i64(r.h)}  •  Click to capture", r.mid_x() - 110.0, r.mid_y() - 14.0)
+        return
+    }
+
+    if prop(v, c"lcDragging") != 0 {
+        let r = selection(v)
+        if r.w <= 1.0 || r.h <= 1.0 {
+            dim_around(v, Rect {})
+            hint(v, "", 0.0, 0.0)
+            return
+        }
+        dim_around(v, r)
+        frame_around(v, r, 0.0, 1.25, white(1.0, 0.92), clear())
+        hint(v, "${round_i64(r.w)} × ${round_i64(r.h)}", r.x, r.max_y() + 8.0)
+        return
+    }
+
+    dim_around(v, Rect {})
+    if !cfg().show_crosshair {
+        hint(v, "", 0.0, 0.0)
+        return
+    }
+    let x = std.f64.round(mouse.x)
+    let y = std.f64.round(mouse.y)
+    call1(row, c"setHidden:", 0)
+    call1(column, c"setHidden:", 0)
+    call_rect(row, c"setFrame:", rect(0.0, y, b.w, 1.0))
+    call_rect(column, c"setFrame:", rect(x, 0.0, 1.0, b.h))
+    hint(v, "${round_i64(mouse.x)}, ${round_i64(b.h - mouse.y)}  •  Drag to capture  •  Space: Window", mouse.x + 16.0, mouse.y - 34.0)
+}
+
+pub fn install_capture_classes() needs { Mac, macui.AppKit } {
     let p = class_begin(c"LancetKeyPanel", c"NSPanel")
     method(p, c"canBecomeKeyWindow", BOOL, Mac.yes_cb().raw())
     method(p, c"canBecomeMainWindow", BOOL, Mac.yes_cb().raw())
     Mac.register_class(p)
 
     let v = class_begin(c"LancetOverlay", c"NSView")
-    method(v, c"drawRect:", DRAW, Mac.overlay_draw_cb().raw())
     method(v, c"acceptsFirstResponder", BOOL, Mac.yes_cb().raw())
+    method(v, c"acceptsFirstMouse:", c"B@:@", Mac.yes_cb().raw())
     method(v, c"updateTrackingAreas", VOID, Mac.overlay_track_cb().raw())
     method(v, c"keyDown:", VOID_OBJ, Mac.overlay_key_cb().raw())
     let m = Mac.overlay_mouse_cb().raw()
@@ -314,6 +657,10 @@ pub fn install_capture_classes() needs { Mac } {
     method(v, c"mouseUp:", VOID_OBJ, m)
     method(v, c"rightMouseDown:", VOID_OBJ, m)
     Mac.register_class(v)
+
+    let h = class_begin(c"LancetHint", c"NSView")
+    method(h, c"drawRect:", DRAW, Mac.hint_draw_cb().raw())
+    Mac.register_class(h)
 
     let s = class_begin(c"LancetScroll", c"NSObject")
     method(s, c"stopClicked:", VOID_OBJ, Mac.scroll_stop_cb().raw())

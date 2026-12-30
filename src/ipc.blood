@@ -1,57 +1,13 @@
 namespace lancet
 
+// Lancet's Unix domain socket daemon, built on the shared `macui` IPC protocol.
+
 pub fn ipc_socket_path(home: str) -> str {
     std.path.join(settings_dir(home), "lancet.sock")
 }
 
-/// Connect to a running Lancet daemon over a local Unix domain socket, send the
-/// serialized JSON request, and read back `(exit_code, stdout_text)`.
-/// Returns `.None` immediately if no daemon is listening so CLI falls back cleanly.
 pub fn ipc_try_call_at(sock_path: str, req_json: str) -> Option<(u8, str)> needs { std.sys.Unix, std.sys.Net } {
-    if sock_path.is_empty() { return .None }
-    let fd = std.sys.Unix.connect(sock_path) catch {
-        std.sys.IoError { .. } => return .None
-    }
-
-    let req_bytes = std.bytes.of_str(req_json)
-    std.sys.Net.send(fd, req_bytes.view_of()) catch {
-        std.sys.IoError { .. } => {
-            std.sys.Net.close_quiet(move fd)
-            return .None
-        }
-    }
-    std.sys.Net.shutdown_write(fd) catch {
-        std.sys.IoError { .. } => {
-            std.sys.Net.close_quiet(move fd)
-            return .None
-        }
-    }
-
-    let resp = std.bytes.Bytes.with_capacity(4096)
-    while true {
-        let n = std.sys.Net.recv(fd, mut resp) catch {
-            std.sys.IoError { .. } => {
-                std.sys.Net.close_quiet(move fd)
-                return .None
-            }
-        }
-        if n == 0 { break }
-        if resp.len() > 4 * 1024 * 1024 { break }
-    }
-    std.sys.Net.close_quiet(move fd)
-
-    if resp.is_empty() { return .None }
-    let raw = std.bytes.Bytes.into_vec(move resp)
-    let code = raw[0]
-    let body = if raw.len() > 1 {
-        let slice = raw.slice(1, raw.len())
-        std.text.from_utf8(slice) catch {
-            std.Malformed { .. } => return .None
-        }
-    } else {
-        ""
-    }
-    .Some((code, body))
+    macui.ipc_try_call_at(sock_path, req_json)
 }
 
 pub fn ipc_try_call(req_json: str) -> Option<(u8, str)> needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
@@ -60,81 +16,8 @@ pub fn ipc_try_call(req_json: str) -> Option<(u8, str)> needs { std.sys.Env, std
     ipc_try_call_at(ipc_socket_path(home), req_json)
 }
 
-/// The next request and the connection to answer it on. `.Skip` when the caller hung up halfway.
-pub linear enum IpcCall { Request(std.os.Fd, Vec<u8>), Skip, Closed }
-
-pub fn ipc_next(listener: std.os.Fd) -> IpcCall needs { std.sys.Unix, std.sys.Net } {
-    let peer = std.sys.Unix.accept(listener) catch {
-        std.sys.IoError { .. } => return .Closed
-    }
-    let req = std.bytes.Bytes.with_capacity(2048)
-    while true {
-        let n = std.sys.Net.recv(peer, mut req) catch {
-            std.sys.IoError { .. } => {
-                std.sys.Net.close_quiet(move peer)
-                return .Skip
-            }
-        }
-        if n == 0 { break }
-        if req.len() > 1024 * 1024 { break }
-    }
-    .Request(move peer, std.bytes.Bytes.into_vec(move req))
-}
-
-/// One byte of exit code, then the text.
-pub fn ipc_answer(move peer: std.os.Fd, code: u8, body: [u8]) needs { std.sys.Net } {
-    let wire = std.bytes.Bytes.with_capacity(1 + body.len())
-    wire.push_byte(code)
-    wire.push_bytes(body)
-    let _ = try_send_all(peer, wire.view_of())
-    std.sys.Net.close_quiet(move peer)
-}
-
-/// Accept and serve a single Unix socket IPC request using `handler`.
-pub fn ipc_accept_once(
-    listener: std.os.Fd,
-    handler: ([u8]) -> (u8, Vec<u8>),
-) -> bool needs { std.sys.Unix, std.sys.Net } {
-    match ipc_next(listener) {
-        .Closed => false
-        .Skip => true
-        .Request(peer, req) => {
-            let (code, body) = handler(req.view_of())
-            ipc_answer(move peer, code, body.view_of())
-            true
-        }
-    }
-}
-
-priv fn try_remove_file(path: str) -> bool needs { std.sys.Fs } {
-    std.sys.Fs.remove(path) catch {
-        std.sys.IoError { .. } => return false
-    }
-    true
-}
-
-priv fn try_send_all(fd: std.os.Fd, bytes: [u8]) -> bool needs { std.sys.Net } {
-    std.sys.Net.send(fd, bytes) catch {
-        std.sys.IoError { .. } => return false
-    }
-    true
-}
-
-/// Remove a stale socket file if nothing is listening on it, then bind with 0600 permissions.
 pub fn ipc_bind_listener(sock_path: str) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Unix, std.sys.Net } {
-    // If another live daemon is already bound and accepting connections, do not steal its socket.
-    let probe = std.sys.Unix.connect(sock_path) catch {
-        std.sys.IoError { .. } => {
-            // Not listening: remove stale socket if present and bind fresh.
-            let _ = try_remove_file(sock_path)
-            let fd = std.sys.Unix.listen_with_mode(sock_path, 16, 384) catch {
-                std.sys.IoError { .. } => return .None
-            }
-            return .Some(move fd)
-        }
-    }
-    std.sys.Net.close_quiet(move probe)
-    .None
+    macui.ipc_bind_listener(sock_path)
 }
 
 @export("bs_core_ipc_serve")
@@ -151,20 +34,11 @@ pub fn bs_core_ipc_serve() -> i32 {
             return 0
         }
 
-        provide { Mac } {
-            loop {
-                match ipc_next(listener) {
-                    .Closed => break
-                    .Skip => {}
-                    .Request(peer, req) => {
-                        let (code, body) = answer_request(req.view_of())
-                        ipc_answer(move peer, code, body.view_of())
-                    }
-                }
-            }
+        provide { Mac, macui.AppKit } {
+            macui.ipc_serve_loop(listener) { req => answer_request(req) }
         }
         std.sys.Net.close_quiet(move listener)
-        let _ = try_remove_file(sock_path)
+        let _ = macui.try_remove_file(sock_path)
         0
     }
 }
@@ -175,6 +49,6 @@ pub fn bs_core_ipc_cleanup() {
         let home = std.sys.Env.var("HOME") ?? ""
         if home.is_empty() { return }
         let sock_path = ipc_socket_path(home)
-        let _ = try_remove_file(sock_path)
+        let _ = macui.try_remove_file(sock_path)
     }
 }

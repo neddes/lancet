@@ -8,7 +8,7 @@ namespace lancet
 
 // ---- Screens ----
 
-pub fn screen_under_mouse() -> u64 needs { Mac } {
+pub fn screen_under_mouse() -> u64 needs { Mac, macui.AppKit } {
     let mouse = size_of(cls(c"NSEvent"), c"mouseLocation")
     let all = screens()
     for i in 0..count(all) {
@@ -17,17 +17,17 @@ pub fn screen_under_mouse() -> u64 needs { Mac } {
     let main = main_screen()
     if main != 0 { main } else { first(all) }
 }
-pub fn display_id(screen: u64) -> u32 needs { Mac } {
+pub fn display_id(screen: u64) -> u32 needs { Mac, macui.AppKit } {
     let n = msg1(msg(screen, c"deviceDescription"), c"objectForKey:", lit(c"NSScreenNumber"))
     if n == 0 { Mac.main_display() } else { msg(n, c"unsignedIntValue").to_u32() }
 }
-priv fn scale_of(screen: u64) -> f64 needs { Mac } { if screen == 0 { 2.0 } else { num(screen, c"backingScaleFactor") } }
+pub fn scale_of(screen: u64) -> f64 needs { Mac, macui.AppKit } { if screen == 0 { 2.0 } else { num(screen, c"backingScaleFactor") } }
 
 /// Global rects as values on an object.
-pub fn set_rect(o: u64, key: std.ffi.CStr, r: Rect) needs { Mac } {
+pub fn set_rect(o: u64, key: std.ffi.CStr, r: Rect) needs { Mac, macui.AppKit } {
     set_prop(o, key, Mac.r1(cls(c"NSValue"), sel(c"valueWithRect:"), r))
 }
-pub fn rect_prop(o: u64, key: std.ffi.CStr) -> Rect needs { Mac } { rect_of(prop(o, key), c"rectValue") }
+pub fn rect_prop(o: u64, key: std.ffi.CStr) -> Rect needs { Mac, macui.AppKit } { rect_of(prop(o, key), c"rectValue") }
 
 // ---- Windows on a background ----
 
@@ -35,7 +35,7 @@ pub fn rect_prop(o: u64, key: std.ffi.CStr) -> Rect needs { Mac } { rect_of(prop
 pub const RGBA_BYTES: u32 = 16385
 
 /// Draws a `CGImage` into fresh `calloc` memory; free it with `Mac.free`.
-priv fn rgba_copy(cg: u64, w: u64, h: u64) -> u64 needs { Mac } {
+priv fn rgba_copy(cg: u64, w: u64, h: u64) -> u64 needs { Mac, macui.AppKit } {
     let out = Mac.calloc(h, w * 4)
     if out == 0 { return 0 }
     let space = Mac.rgb_space()
@@ -48,7 +48,7 @@ priv fn rgba_copy(cg: u64, w: u64, h: u64) -> u64 needs { Mac } {
     out
 }
 
-priv fn wallpaper_cache() -> u64 needs { Mac } {
+priv fn wallpaper_cache() -> u64 needs { Mac, macui.AppKit } {
     let have = global(c"lcWallpaper")
     if have != 0 { return have }
     let made = std.hot.box_new_shared(WallpaperCache {})
@@ -56,19 +56,19 @@ priv fn wallpaper_cache() -> u64 needs { Mac } {
     made
 }
 
-priv fn file_mtime(path: u64) -> i64 needs { Mac } {
+priv fn file_mtime(path: u64) -> i64 needs { Mac, macui.AppKit } {
     if path == 0 { return 0 }
     let info = msg2(msg(cls(c"NSFileManager"), c"defaultManager"), c"attributesOfItemAtPath:error:", path, 0)
     if info == 0 { return 0 }
     round_i64(num(msg1(info, c"objectForKey:", constant(c"NSFileModificationDate")), c"timeIntervalSince1970"))
 }
 
-priv fn resolve_screen(screen: u64) -> u64 needs { Mac } {
+priv fn resolve_screen(screen: u64) -> u64 needs { Mac, macui.AppKit } {
     if screen != 0 { screen } else if main_screen() != 0 { main_screen() } else { first(screens()) }
 }
 
 /// Cache key that invalidates when display, macOS wallpaper store, desktop URL, appearance, or TCC changes.
-pub fn wallpaper_key(screen: u64) -> str needs { Mac } {
+pub fn wallpaper_key(screen: u64) -> str needs { Mac, macui.AppKit } {
     let s = resolve_screen(screen)
     let did: u32 = if s == 0 { 0 } else { display_id(s) }
     let f = if s == 0 { Rect {} } else { rect_of(s, c"frame") }
@@ -86,7 +86,7 @@ pub fn wallpaper_key(screen: u64) -> str needs { Mac } {
 /// Works for dynamic, Sequoia/Tahoe, aerial, solid, and custom wallpapers where
 /// `NSWorkspace.desktopImageURLForScreen:` returns a stale DefaultDesktop.heic.
 /// Returns a retained `CGImage` (caller must `Mac.image_release`) or 0.
-priv fn live_wallpaper_cg(screen: u64) -> u64 needs { Mac } {
+priv fn live_wallpaper_cg(screen: u64) -> u64 needs { Mac, macui.AppKit } {
     if !Mac.can_capture_screen() { return 0 }
     let s = resolve_screen(screen)
     let cw = waiter()
@@ -142,7 +142,7 @@ priv fn live_wallpaper_cg(screen: u64) -> u64 needs { Mac } {
 }
 
 /// Fallback: reads the static desktop image URL when live capture isn't available.
-priv fn url_wallpaper_cg(screen: u64) -> u64 needs { Mac } {
+priv fn url_wallpaper_cg(screen: u64) -> u64 needs { Mac, macui.AppKit } {
     let s = resolve_screen(screen)
     let url = if s == 0 { 0 } else { wallpaper_url(s) }
     if url == 0 { return 0 }
@@ -161,13 +161,13 @@ priv fn url_wallpaper_cg(screen: u64) -> u64 needs { Mac } {
 }
 
 /// Returns a retained `CGImage` of `screen`'s current macOS wallpaper (live first, URL fallback).
-pub fn wallpaper_cg(screen: u64) -> u64 needs { Mac } {
+pub fn wallpaper_cg(screen: u64) -> u64 needs { Mac, macui.AppKit } {
     let live = live_wallpaper_cg(screen)
     if live != 0 { live } else { url_wallpaper_cg(screen) }
 }
 
 /// Decodes the current desktop wallpaper once per screen/change and keeps it in cache.
-priv fn cache_wallpaper(screen: u64) needs { Mac } {
+priv fn cache_wallpaper(screen: u64) needs { Mac, macui.AppKit } {
     let s = resolve_screen(screen)
     let key_str = wallpaper_key(s)
     let key = std.bytes.of_str(key_str)
@@ -192,7 +192,7 @@ priv fn cache_wallpaper(screen: u64) needs { Mac } {
 pub fn wants_background(mode: str) -> bool { mode == "wallpaper" || mode == "solid" }
 
 /// Sets a captured window on the wallpaper or a colour, with a shadow, as the settings ask.
-pub fn compose_window(cg: u64, scale: f64, screen: u64) -> u64 needs { Mac } {
+pub fn compose_window(cg: u64, scale: f64, screen: u64) -> u64 needs { Mac, macui.AppKit } {
     if cg == 0 { return 0 }
     let s = cfg()
     let k = std.f64.max(1.0, scale)
@@ -224,36 +224,90 @@ pub fn compose_window(cg: u64, scale: f64, screen: u64) -> u64 needs { Mac } {
 
 // ---- Asking ScreenCaptureKit ----
 
-pub fn shareable(all: bool, done: u64) needs { Mac } {
+pub fn shareable(all: bool, done: u64) needs { Mac, macui.AppKit } {
     call3(
         cls(c"SCShareableContent"), c"getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:",
         if all { 0 } else { 1 }, 1, done,
     )
 }
-pub fn stream_config(w: f64, h: f64, scale: f64) -> u64 needs { Mac } {
+pub fn stream_config(w: f64, h: f64, scale: f64) -> u64 needs { Mac, macui.AppKit } {
     let c = new(c"SCStreamConfiguration")
     call1(c, c"setWidth:", round_i64(w * scale).to_u64())
     call1(c, c"setHeight:", round_i64(h * scale).to_u64())
     call1(c, c"setShowsCursor:", 0)
     c
 }
-pub fn window_filter(window: u64) -> u64 needs { Mac } {
+pub fn window_filter(window: u64) -> u64 needs { Mac, macui.AppKit } {
     Mac.autorelease(msg1(alloc(c"SCContentFilter"), c"initWithDesktopIndependentWindow:", window))
 }
-pub fn display_filter(display: u64, without: u64) -> u64 needs { Mac } {
+pub fn display_filter(display: u64, without: u64) -> u64 needs { Mac, macui.AppKit } {
     Mac.autorelease(msg2(alloc(c"SCContentFilter"), c"initWithDisplay:excludingWindows:", display, without))
 }
-pub fn shoot(filter: u64, config: u64, done: u64) needs { Mac } {
+/// A display without anything `app` shows, windows it opens later included.
+pub fn display_filter_without_app(display: u64, app: u64) -> u64 needs { Mac, macui.AppKit } {
+    Mac.autorelease(msg3(
+        alloc(c"SCContentFilter"), c"initWithDisplay:excludingApplications:exceptingWindows:", display, array([app]), array([]),
+    ))
+}
+pub fn shoot(filter: u64, config: u64, done: u64) needs { Mac, macui.AppKit } {
     call3(cls(c"SCScreenshotManager"), c"captureImageWithFilter:configuration:completionHandler:", filter, config, done)
 }
-pub fn owner_pid(window: u64) -> i32 needs { Mac } { Mac.i0(msg(window, c"owningApplication"), sel(c"processID")) }
+pub fn owner_pid(window: u64) -> i32 needs { Mac, macui.AppKit } { Mac.i0(msg(window, c"owningApplication"), sel(c"processID")) }
 /// An ordinary window on screen, at least `least` points either way.
-pub fn is_normal_window(w: u64, least: f64) -> bool needs { Mac } {
+pub fn is_normal_window(w: u64, least: f64) -> bool needs { Mac, macui.AppKit } {
     let f = rect_of(w, c"frame")
     msg(w, c"windowLayer") == 0 && flag(w, c"isOnScreen") && f.w >= least && f.h >= least
 }
+/// On-screen normal windows from `content`, sorted in true WindowServer front-to-back Z-order.
+/// (`SCShareableContent.windows` is NOT guaranteed to be in Z-order; `CGWindowListCopyWindowInfo` is.)
+pub fn ordered_windows(content: u64, least: f64, skip_self: bool) -> u64 needs { Mac, macui.AppKit } {
+    let by_id = dict()
+    let fallback = new(c"NSMutableArray")
+    let all = msg(content, c"windows")
+    let me = Mac.getpid()
+    for i in 0..count(all) {
+        let w = at(all, i)
+        if !is_normal_window(w, least) { continue }
+        if skip_self && owner_pid(w) == me { continue }
+        let key = boxed_int(msg(w, c"windowID").to_u32().to_u64())
+        put(by_id, key, w)
+        call1(fallback, c"addObject:", w)
+    }
+    let out = new(c"NSMutableArray")
+    // 17 = kCGWindowListOptionOnScreenOnly (1) | kCGWindowListExcludeDesktopElements (16)
+    let cg_list = Mac.window_list_info(17, 0)
+    if cg_list != 0 {
+        let k_num = lit(c"kCGWindowNumber")
+        let k_layer = lit(c"kCGWindowLayer")
+        for i in 0..count(cg_list) {
+            let info = at(cg_list, i)
+            let layer_obj = msg1(info, c"objectForKey:", k_layer)
+            if layer_obj != 0 && msg(layer_obj, c"integerValue").to_i64() != 0 { continue }
+            let num_obj = msg1(info, c"objectForKey:", k_num)
+            if num_obj == 0 { continue }
+            let key = boxed_int(msg(num_obj, c"unsignedIntValue").to_u32().to_u64())
+            let found = msg1(by_id, c"objectForKey:", key)
+            if found != 0 {
+                call1(out, c"addObject:", found)
+                call1(by_id, c"removeObjectForKey:", key)
+            }
+        }
+        Mac.cf_release(cg_list)
+    }
+    // Append any remaining SCWindow not matched in CGWindowList (defensive).
+    for i in 0..count(fallback) {
+        let w = at(fallback, i)
+        let key = boxed_int(msg(w, c"windowID").to_u32().to_u64())
+        if msg1(by_id, c"objectForKey:", key) != 0 {
+            call1(out, c"addObject:", w)
+            call1(by_id, c"removeObjectForKey:", key)
+        }
+    }
+    out
+}
+
 /// Lancet's own windows, which never belong in a picture of the screen.
-pub fn own_windows(content: u64) -> u64 needs { Mac } {
+pub fn own_windows(content: u64) -> u64 needs { Mac, macui.AppKit } {
     let mine = new(c"NSMutableArray")
     let all = msg(content, c"windows")
     let me = Mac.getpid()
@@ -261,14 +315,14 @@ pub fn own_windows(content: u64) -> u64 needs { Mac } {
     mine
 }
 
-pub fn is_screen_capture_denied(error: u64) -> bool needs { Mac } {
+pub fn is_screen_capture_denied(error: u64) -> bool needs { Mac, macui.AppKit } {
     error != 0 && flag1(msg(error, c"domain"), c"isEqualToString:", constant(c"SCStreamErrorDomain")) && msg(error, c"code").to_i64() == -3801
 }
 
-priv fn report(error: u64) needs { Mac } { if error != 0 { on_main(Mac.capture_failed_cb().raw(), error) } }
+pub fn report(error: u64) needs { Mac, macui.AppKit } { if error != 0 { on_main(Mac.capture_failed_cb().raw(), error) } }
 @c_fn("lc_capture_failed")
 pub fn lc_capture_failed(b: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let e = captured(b)
         if !is_screen_capture_denied(e) {
             notify("Capture Failed")
@@ -278,7 +332,7 @@ pub fn lc_capture_failed(b: u64) {
         open_url(c"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
     }
 }
-pub fn open_url(address: std.ffi.CStr) needs { Mac } {
+pub fn open_url(address: std.ffi.CStr) needs { Mac, macui.AppKit } {
     let url = msg1(cls(c"NSURL"), c"URLWithString:", lit(address))
     call1(msg(cls(c"NSWorkspace"), c"sharedWorkspace"), c"openURL:", url)
 }
@@ -287,13 +341,13 @@ pub fn open_url(address: std.ffi.CStr) needs { Mac } {
 
 /// What happens with the picture of a whole screen.
 @derive(Copy, Eq)
-pub enum Next { Deliver, RepeatArea, PickArea, ScrollStep }
-priv const NEXTS: [Next; 4] = [.Deliver, .RepeatArea, .PickArea, .ScrollStep]
+pub enum Next { Deliver, RepeatArea, ScrollStep }
+priv const NEXTS: [Next; 3] = [.Deliver, .RepeatArea, .ScrollStep]
 priv fn Next.word(n: Next) -> u64 {
-    match n { .Deliver => 0, .RepeatArea => 1, .PickArea => 2, .ScrollStep => 3 }
+    match n { .Deliver => 0, .RepeatArea => 1, .ScrollStep => 2 }
 }
 
-priv fn shoot_from_content(content: u64, job: u64) needs { Mac } {
+priv fn shoot_from_content(content: u64, job: u64) needs { Mac, macui.AppKit } {
     let all = msg(content, c"displays")
     let want = prop(job, c"lcDisplay").to_u32()
     let d = first(all)
@@ -307,17 +361,8 @@ priv fn shoot_from_content(content: u64, job: u64) needs { Mac } {
     shoot(display_filter(d, own_windows(content)), c, block(Mac.screen_image_cb().raw(), job))
 }
 
-/// Photographs `screen` using already-fetched shareable `content`, then goes on with `next`.
-pub fn shoot_screen_with(screen: u64, content: u64, next: Next, job: u64) needs { Mac } {
-    set_prop(job, c"lcScreen", screen)
-    set_word(job, c"lcNext", next.word())
-    set_word(job, c"lcDisplay", display_id(screen).to_u64())
-    set_real(job, c"lcScale", scale_of(screen))
-    shoot_from_content(content, job)
-}
-
 /// Photographs `screen` without Lancet's own windows, then goes on with `next`.
-pub fn shoot_screen(screen: u64, next: Next, job: u64) needs { Mac } {
+pub fn shoot_screen(screen: u64, next: Next, job: u64) needs { Mac, macui.AppKit } {
     set_prop(job, c"lcScreen", screen)
     set_word(job, c"lcNext", next.word())
     set_word(job, c"lcDisplay", display_id(screen).to_u64())
@@ -326,7 +371,7 @@ pub fn shoot_screen(screen: u64, next: Next, job: u64) needs { Mac } {
 }
 @c_fn("lc_screen_content")
 pub fn lc_screen_content(b: u64, content: u64, error: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let job = captured(b)
         if error != 0 || content == 0 {
             report(error)
@@ -338,7 +383,7 @@ pub fn lc_screen_content(b: u64, content: u64, error: u64) {
 }
 @c_fn("lc_screen_image")
 pub fn lc_screen_image(b: u64, cg: u64, error: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let job = captured(b)
         if error != 0 || cg == 0 {
             report(error)
@@ -351,7 +396,7 @@ pub fn lc_screen_image(b: u64, cg: u64, error: u64) {
 }
 @c_fn("lc_screen_done")
 pub fn lc_screen_done(b: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let job = captured(b)
         let cg = Mac.autorelease(Mac.retain(prop(job, c"lcShot")))
         set_prop(job, c"lcShot", 0)
@@ -369,14 +414,13 @@ pub fn lc_screen_done(b: u64) {
                     captured_image(image_from_cg(crop, scale), scale, true)
                     if crop != 0 { Mac.image_release(crop) }
                 }
-                .PickArea => open_overlay(job, cg)
                 .ScrollStep => scroll_step(job, cg, scale)
             }
         }
     }
 }
 /// The part of a screen picture under a global rect. The caller releases it.
-pub fn crop_screen(cg: u64, screen: u64, area: Rect, scale: f64) -> u64 needs { Mac } {
+pub fn crop_screen(cg: u64, screen: u64, area: Rect, scale: f64) -> u64 needs { Mac, macui.AppKit } {
     let f = rect_of(screen, c"frame")
     let r = area.offset(-f.x, -f.y)
     Mac.image_crop(cg, rect(
@@ -390,7 +434,7 @@ pub fn crop_screen(cg: u64, screen: u64, area: Rect, scale: f64) -> u64 needs { 
 // ---- One window ----
 
 /// Photographs `window` and hands the finished picture to `goal`.
-pub fn shoot_window(window: u64, screen: u64, goal: Goal, target: u64) needs { Mac } {
+pub fn shoot_window(window: u64, screen: u64, goal: Goal, target: u64) needs { Mac, macui.AppKit } {
     let job = new(c"NSObject")
     let scale = scale_of(screen)
     set_prop(job, c"lcScreen", screen)
@@ -403,7 +447,7 @@ pub fn shoot_window(window: u64, screen: u64, goal: Goal, target: u64) needs { M
 }
 @c_fn("lc_window_image")
 pub fn lc_window_image(b: u64, cg: u64, error: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let job = captured(b)
         if error != 0 || cg == 0 {
             report(error)
@@ -416,7 +460,7 @@ pub fn lc_window_image(b: u64, cg: u64, error: u64) {
 }
 @c_fn("lc_window_done")
 pub fn lc_window_done(b: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let job = captured(b)
         let scale = real(job, c"lcScale")
         let img = compose_window(prop(job, c"lcShot"), scale, prop(job, c"lcScreen"))
@@ -432,15 +476,15 @@ priv const GOALS: [Goal; 5] = [.Editor, .Overlay, .Text, .Scroll, .Caller]
 priv fn Goal.word(g: Goal) -> u64 {
     match g { .Editor => 0, .Overlay => 1, .Text => 2, .Scroll => 3, .Caller => 4 }
 }
-pub fn set_goal(job: u64, g: Goal, target: u64) needs { Mac } {
+pub fn set_goal(job: u64, g: Goal, target: u64) needs { Mac, macui.AppKit } {
     set_word(job, c"lcGoal", g.word())
     set_prop(job, c"lcTarget", target)
 }
-pub fn goal_of(job: u64) -> Goal needs { Mac } {
+pub fn goal_of(job: u64) -> Goal needs { Mac, macui.AppKit } {
     for g in GOALS { if g.word() == prop(job, c"lcGoal") { return g } }
     .Editor
 }
-pub fn Goal.deliver(g: Goal, target: u64, img: u64, scale: f64, area: bool) needs { Mac } {
+pub fn Goal.deliver(g: Goal, target: u64, img: u64, scale: f64, area: bool) needs { Mac, macui.AppKit } {
     match g {
         .Editor => captured_image(img, scale, area)
         .Overlay => add_overlay(target, img)
@@ -454,19 +498,19 @@ pub fn Goal.deliver(g: Goal, target: u64, img: u64, scale: f64, area: bool) need
     }
 }
 /// Nothing was taken. Only a waiting command line needs to hear about it.
-pub fn call_off(job: u64) needs { Mac } {
+pub fn call_off(job: u64) needs { Mac, macui.AppKit } {
     if goal_of(job) == .Caller { let _ = Mac.semaphore_signal(prop(prop(job, c"lcTarget"), c"lcSignal")) }
 }
 
 // ---- The captures themselves ----
 
-pub fn capture_fullscreen() needs { Mac } { shoot_screen(screen_under_mouse(), .Deliver, new(c"NSObject")) }
-pub fn capture_area() needs { Mac } { pick(false, .Editor, 0) }
-pub fn capture_any_window() needs { Mac } { pick(true, .Editor, 0) }
-pub fn capture_scrolling() needs { Mac } { pick(false, .Scroll, 0) }
-pub fn capture_text() needs { Mac } { pick(false, .Text, 0) }
+pub fn capture_fullscreen() needs { Mac, macui.AppKit } { shoot_screen(screen_under_mouse(), .Deliver, new(c"NSObject")) }
+pub fn capture_area() needs { Mac, macui.AppKit } { pick(false, .Editor, 0) }
+pub fn capture_any_window() needs { Mac, macui.AppKit } { pick(true, .Editor, 0) }
+pub fn capture_scrolling() needs { Mac, macui.AppKit } { pick(false, .Scroll, 0) }
+pub fn capture_text() needs { Mac, macui.AppKit } { pick(false, .Text, 0) }
 
-pub fn capture_repeat_area() needs { Mac } {
+pub fn capture_repeat_area() needs { Mac, macui.AppKit } {
     let again = global(c"lcLastArea")
     if again == 0 {
         capture_area()
@@ -479,7 +523,7 @@ pub fn capture_repeat_area() needs { Mac } {
     shoot_screen(screen, .RepeatArea, new(c"NSObject"))
 }
 
-pub fn capture_active_window() needs { Mac } {
+pub fn capture_active_window() needs { Mac, macui.AppKit } {
     let front = msg(msg(cls(c"NSWorkspace"), c"sharedWorkspace"), c"frontmostApplication")
     let pid = if front == 0 { -1 } else { Mac.i0(front, sel(c"processIdentifier")) }
     let job = new(c"NSObject")
@@ -488,19 +532,17 @@ pub fn capture_active_window() needs { Mac } {
 }
 @c_fn("lc_active_window")
 pub fn lc_active_window(b: u64, content: u64, error: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         if error != 0 || content == 0 {
             report(error)
             return
         }
         let want = prop(captured(b), c"lcPid").to_i32()
-        let me = Mac.getpid()
         let best = 0
-        let all = msg(content, c"windows")
+        let all = ordered_windows(content, 60.0, true)
         for i in 0..count(all) {
             let w = at(all, i)
             let owner = owner_pid(w)
-            if owner == me || !is_normal_window(w, 60.0) { continue }
             if want > 0 && owner == want {
                 best = w
                 break

@@ -16,6 +16,7 @@ pub struct Rect { pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 0.0, pub h: f
 
 pub fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
 pub fn pt(x: f64, y: f64) -> Pt { Pt { x, y } }
+pub fn mr(r: Rect) -> macui.Rect { macui.rect(r.x, r.y, r.w, r.h) }
 
 pub fn Rect.mid_x(r: Rect) -> f64 { r.x + r.w * 0.5 }
 pub fn Rect.mid_y(r: Rect) -> f64 { r.y + r.h * 0.5 }
@@ -141,6 +142,7 @@ pub extern service Mac {
     fn cf_release(o: u64) = "CFRelease"
     fn session() -> u64 = "CGSessionCopyCurrentDictionary"
     fn can_capture_screen() -> bool = "CGPreflightScreenCaptureAccess"
+    fn window_list_info(option: u32, relative_to: u32) -> u64 = "CGWindowListCopyWindowInfo"
     fn image_width(i: u64) -> u64 = "CGImageGetWidth"
     fn image_height(i: u64) -> u64 = "CGImageGetHeight"
     fn image_retain(i: u64) -> u64 = "CGImageRetain"
@@ -199,10 +201,6 @@ pub extern service Mac {
     @c_symbol("lc_tint") fn tint_cb() -> std.ffi.CFn<fn(u64, f64, f64, f64, f64) -> bool>
     @c_symbol("lc_badge") fn badge_cb() -> std.ffi.CFn<fn(u64, f64, f64, f64, f64) -> bool>
 
-    @c_symbol("lc_pill_draw") fn pill_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
-    @c_symbol("lc_pill_show") fn pill_show_cb() -> std.ffi.CFn<fn(u64) -> ()>
-    @c_symbol("lc_pill_fade") fn pill_fade_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
-    @c_symbol("lc_pill_gone") fn pill_gone_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_hotkey") fn hotkey_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
     @c_symbol("lc_hotkey_run") fn hotkey_run_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_menu_icon") fn menu_icon_cb() -> std.ffi.CFn<fn(u64, f64, f64, f64, f64) -> bool>
@@ -210,6 +208,8 @@ pub extern service Mac {
     @c_symbol("lc_app_action") fn app_action_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("lc_app_start") fn app_start_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("lc_app_stop") fn app_stop_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_app_reopen") fn app_reopen_cb() -> std.ffi.CFn<fn(u64, u64, u64, bool) -> bool>
+    @c_symbol("lc_app_welcome") fn app_welcome_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_serve") fn serve_cb() -> std.ffi.CFn<fn(u64) -> ()>
 
     @c_symbol("lc_screen_content") fn screen_content_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
@@ -220,7 +220,11 @@ pub extern service Mac {
     @c_symbol("lc_active_window") fn active_window_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("lc_capture_failed") fn capture_failed_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_pick_content") fn pick_content_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
-    @c_symbol("lc_overlay_draw") fn overlay_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
+    @c_symbol("lc_pick_screen_image") fn pick_screen_image_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_pick_screen_done") fn pick_screen_done_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_pick_warm") fn pick_warm_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_pick_ready") fn pick_ready_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_hint_draw") fn hint_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
     @c_symbol("lc_overlay_track") fn overlay_track_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("lc_overlay_key") fn overlay_key_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("lc_overlay_mouse") fn overlay_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
@@ -240,7 +244,6 @@ pub extern service Mac {
     @c_symbol("lc_canvas_free") fn canvas_free_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("lc_canvas_track") fn canvas_track_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("lc_canvas_draw") fn canvas_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
-    @c_symbol("lc_card_draw") fn card_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
     @c_symbol("lc_slider_draw") fn slider_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
     @c_symbol("lc_control_draw") fn control_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
     @c_symbol("lc_recorder_draw") fn recorder_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
@@ -279,6 +282,7 @@ pub fn call(o: u64, s: std.ffi.CStr) needs { Mac } { let _ = Mac.m0(o, sel(s)) }
 pub fn call1(o: u64, s: std.ffi.CStr, a: u64) needs { Mac } { let _ = Mac.m1(o, sel(s), a) }
 pub fn call2(o: u64, s: std.ffi.CStr, a: u64, b: u64) needs { Mac } { let _ = Mac.m2(o, sel(s), a, b) }
 pub fn call3(o: u64, s: std.ffi.CStr, a: u64, b: u64, c: u64) needs { Mac } { let _ = Mac.m3(o, sel(s), a, b, c) }
+pub fn call4(o: u64, s: std.ffi.CStr, a: u64, b: u64, c: u64, d: u64) needs { Mac } { let _ = Mac.m4(o, sel(s), a, b, c, d) }
 pub fn call_num(o: u64, s: std.ffi.CStr, a: f64) needs { Mac } { let _ = Mac.d1(o, sel(s), a) }
 pub fn call_pt(o: u64, s: std.ffi.CStr, a: Pt) needs { Mac } { let _ = Mac.p1(o, sel(s), a) }
 pub fn call_rect(o: u64, s: std.ffi.CStr, a: Rect) needs { Mac } { let _ = Mac.r1(o, sel(s), a) }

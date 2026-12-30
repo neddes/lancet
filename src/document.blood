@@ -49,16 +49,25 @@ pub fn decide_escape(doc: DocumentState, esc_copies: bool) -> EscOutcome {
     .CloseOnly
 }
 
-pub fn compute_fit_zoom(img_w: f64, img_h: f64, view_w: f64, view_h: f64) -> f64 {
-    if img_w <= 0.0 || img_h <= 0.0 || view_w <= 40.0 || view_h <= 40.0 {
-        return 1.0
+/// The zoom at which a picture fits a space, never larger than life.
+pub fn compute_fit_zoom(img_w: f64, img_h: f64, space_w: f64, space_h: f64) -> f64 {
+    if img_w <= 0.0 || img_h <= 0.0 || space_w <= 0.0 || space_h <= 0.0 { return 1.0 }
+    std.f64.clamp(std.f64.min(space_w / img_w, space_h / img_h), 0.01, 1.0)
+}
+
+/// An editor window wrapped around its picture: as large as the picture and what surrounds it, no
+/// larger than the screen, and no smaller than its own buttons need.
+@derive(Copy, Eq)
+pub struct Wrapped { pub w: f64, pub h: f64, pub zoom: f64 }
+pub fn wrap_picture(img_w: f64, img_h: f64, around_w: f64, around_h: f64, least: (f64, f64), most: (f64, f64)) -> Wrapped {
+    let (least_w, least_h) = least
+    let (most_w, most_h) = most
+    let zoom = compute_fit_zoom(img_w, img_h, most_w - around_w, most_h - around_h)
+    Wrapped {
+        w: std.f64.max(least_w, std.f64.min(most_w, std.f64.ceil(img_w * zoom + around_w)))
+        h: std.f64.max(least_h, std.f64.min(most_h, std.f64.ceil(img_h * zoom + around_h)))
+        zoom
     }
-    let avail_w = view_w - 48.0
-    let avail_h = view_h - 48.0
-    let zx = avail_w / img_w
-    let zy = avail_h / img_h
-    let z = if zx < zy { zx } else { zy }
-    if z > 1.0 { 1.0 } else if z < 0.1 { 0.1 } else { z }
 }
 
 pub fn step_zoom(current: f64, zoom_in: bool) -> f64 {

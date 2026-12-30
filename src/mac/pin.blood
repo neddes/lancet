@@ -4,7 +4,7 @@ namespace lancet
 
 // ---- Pinned screenshots ----
 
-pub fn pin_image(image: u64, scale: f64) needs { Mac } {
+pub fn pin_image(image: u64, scale: f64) needs { Mac, macui.AppKit } {
     if image == 0 { return }
     let v = work_area()
     let s = image_size(image)
@@ -29,8 +29,8 @@ pub fn pin_image(image: u64, scale: f64) needs { Mac } {
     call1(global_list(c"lcPins"), c"addObject:", win)
     call1(win, c"makeKeyAndOrderFront:", 0)
 }
-priv fn copy_pin(win: u64) -> bool needs { Mac } { copy_image(prop(win, c"lcImage"), real(win, c"lcScale")) }
-priv fn close_pin(win: u64) needs { Mac } {
+priv fn copy_pin(win: u64) -> bool needs { Mac, macui.AppKit } { copy_image(prop(win, c"lcImage"), real(win, c"lcScale")) }
+priv fn close_pin(win: u64) needs { Mac, macui.AppKit } {
     let _ = Mac.autorelease(Mac.retain(win))
     if cfg().esc_copies_clipboard { let _ = copy_pin(win) }
     call(win, c"close")
@@ -38,7 +38,7 @@ priv fn close_pin(win: u64) needs { Mac } {
 }
 @c_fn("lc_pin_event")
 pub fn lc_pin_event(this: u64, cmd: u64, event: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         if cmd == sel(c"cancelOperation:") {
             close_pin(this)
         } else if cmd == sel(c"scrollWheel:") {
@@ -57,17 +57,17 @@ pub fn lc_pin_event(this: u64, cmd: u64, event: u64) {
 
 // ---- Thumbnail ----
 
-priv fn close_thumbnail() needs { Mac } {
+priv fn close_thumbnail() needs { Mac, macui.AppKit } {
     call(global(c"lcThumbTimer"), c"invalidate")
     set_global(c"lcThumbTimer", 0)
     hide(global(c"lcThumb"))
     set_global(c"lcThumb", 0)
 }
-priv fn small_button(card: u64, title: std.ffi.CStr, r: Rect, h: u64, action: std.ffi.CStr) needs { Mac } {
+priv fn small_button(card: u64, title: std.ffi.CStr, r: Rect, h: u64, action: std.ffi.CStr) needs { Mac, macui.AppKit } {
     call1(push_button(card, title, r, h, action), c"setControlSize:", 1)
 }
 /// A small preview in the bottom right corner.
-pub fn show_thumbnail(image: u64, scale: f64) needs { Mac } {
+pub fn show_thumbnail(image: u64, scale: f64) needs { Mac, macui.AppKit } {
     if image == 0 { return }
     close_thumbnail()
     let t = new(c"LancetThumb")
@@ -120,11 +120,11 @@ pub fn show_thumbnail(image: u64, scale: f64) needs { Mac } {
 }
 @c_fn("lc_thumb_timer")
 pub fn lc_thumb_timer(b: u64, timer: u64) {
-    provide { Mac } { close_thumbnail() }
+    provide { Mac, macui.AppKit } { close_thumbnail() }
 }
 @c_fn("lc_thumb_action")
 pub fn lc_thumb_action(this: u64, cmd: u64, sender: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         // The buttons go away with the window, while one of them is still being clicked.
         let _ = Mac.autorelease(Mac.retain(this))
         let _ = Mac.autorelease(Mac.retain(sender))
@@ -140,7 +140,7 @@ pub fn lc_thumb_action(this: u64, cmd: u64, sender: u64) {
     }
 }
 
-pub fn install_pin_classes() needs { Mac } {
+pub fn install_pin_classes() needs { Mac, macui.AppKit } {
     let p = class_begin(c"LancetPin", c"NSPanel")
     method(p, c"canBecomeKeyWindow", BOOL, Mac.yes_cb().raw())
     let a = Mac.pin_event_cb().raw()

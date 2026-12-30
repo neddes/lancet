@@ -4,40 +4,14 @@ namespace lancet
 // the README and the website. The windows are drawn straight from their views, so no permission is
 // needed for those.
 
-/// Lets the run loop turn for a while.
-pub fn pump(seconds: f64) needs { Mac } {
-    let until = Mac.d1(cls(c"NSDate"), sel(c"dateWithTimeIntervalSinceNow:"), seconds)
-    call1(msg(cls(c"NSRunLoop"), c"currentRunLoop"), c"runUntilDate:", until)
-}
+pub fn pump(seconds: f64) needs { macui.AppKit } { macui.pump(seconds) }
 
 /// Draws a window, title bar included, into `r` of the current context.
-priv fn draw_window(win: u64, r: Rect, radius: f64, scale: f64, shaded: bool) needs { Mac } {
-    let inside = msg(win, c"contentView")
-    let whole = msg(inside, c"superview")
-    let v = if whole != 0 { whole } else { inside }
-    let b = if v == 0 { Rect {} } else { bounds(v) }
-    if b.w <= 0.0 || b.h <= 0.0 { return }
-    call(v, c"layoutSubtreeIfNeeded")
-    call(v, c"displayIfNeeded")
-    let rep = bitmap(px(b.w, scale), px(b.h, scale), pt(b.w, b.h))
-    let _ = Mac.r1m1(v, sel(c"cacheDisplayInRect:toBitmapImageRep:"), b, rep)
-    if shaded {
-        save_state()
-        shadow(0.52, 32.0, -12.0)
-        fill_round(r, radius, white(0.12, 1.0))
-        restore_state()
-    }
-    save_state()
-    clip_to(round_rect(r, radius))
-    call_rect(rep, c"drawInRect:", r)
-    restore_state()
-    stroke_with(white(1.0, 0.14))
-    let hair = round_rect(r.inset(0.5, 0.5), radius)
-    width(hair, 1.0)
-    stroke(hair)
+priv fn draw_window(win: u64, r: Rect, radius: f64, scale: f64, shaded: bool) needs { macui.AppKit } {
+    macui.draw_window_to_context(win, mr(r), radius, scale, shaded)
 }
 
-priv fn window_alone(win: u64, scale: f64) -> u64 needs { Mac } {
+priv fn window_alone(win: u64, scale: f64) -> u64 needs { Mac, macui.AppKit } {
     let f = rect_of(win, c"frame")
     let size = pt(f.w, f.h)
     let rep = bitmap(px(f.w, scale), px(f.h, scale), size)
@@ -48,7 +22,7 @@ priv fn window_alone(win: u64, scale: f64) -> u64 needs { Mac } {
 }
 
 /// The pill under the menu-bar icon, drawn where the icon would be.
-priv fn draw_status(screen: Pt, text: str) needs { Mac } {
+priv fn draw_status(screen: Pt, text: str) needs { Mac, macui.AppKit } {
     let t = ns(text)
     let s = measure(t, status_style())
     let w = std.f64.ceil(s.x) + 34.0
@@ -67,7 +41,7 @@ priv fn draw_status(screen: Pt, text: str) needs { Mac } {
 }
 
 /// The live desktop with `windows` drawn on top.
-priv fn desktop_with(windows: [u64], scale: f64, status: str) -> u64 needs { Mac } {
+priv fn desktop_with(windows: [u64], scale: f64, status: str) -> u64 needs { Mac, macui.AppKit } {
     let screen = if main_screen() != 0 { main_screen() } else { first(screens()) }
     let f = if screen == 0 { rect(0.0, 0.0, 1512.0, 982.0) } else { rect_of(screen, c"frame") }
     let all = rect(0.0, 0.0, f.w, f.h)
@@ -93,7 +67,7 @@ priv fn desktop_with(windows: [u64], scale: f64, status: str) -> u64 needs { Mac
     image_of(rep, size)
 }
 
-priv fn raise(win: u64, level: u64) needs { Mac } {
+priv fn raise(win: u64, level: u64) needs { Mac, macui.AppKit } {
     if win == 0 { return }
     call1(win, c"setLevel:", level)
     call1(win, c"setCollectionBehavior:", 257)
@@ -102,7 +76,7 @@ priv fn raise(win: u64, level: u64) needs { Mac } {
 }
 
 /// The frontmost app window on the wallpaper, or 0.
-priv fn live_subject(scale: f64) -> u64 needs { Mac } {
+priv fn live_subject(scale: f64) -> u64 needs { Mac, macui.AppKit } {
     let all = msg(on_screen().got, c"windows")
     let me = Mac.getpid()
     for i in 0..count(all) {
@@ -118,7 +92,7 @@ priv fn live_subject(scale: f64) -> u64 needs { Mac } {
 @derive(std.Json)
 priv struct FilesReply { pub ok: bool = true, pub files: Vec<str> = [] }
 
-pub fn self_shot(req: CliRequest) -> Reply needs { Mac } {
+pub fn self_shot(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     let dir = if req.target_path.is_empty() { "/tmp/lancet-shots" } else { req.target_path.clone() }
     make_dirs(dir)
     call1(app(), c"setActivationPolicy:", 0)

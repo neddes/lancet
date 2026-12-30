@@ -15,7 +15,7 @@ pub struct Reel {
 }
 
 /// Pixels of a `CGImage` as `NSData`, or 0 when it is empty.
-priv fn rgba_data(cg: u64) -> u64 needs { Mac } {
+priv fn rgba_data(cg: u64) -> u64 needs { Mac, macui.AppKit } {
     if cg == 0 { return 0 }
     let w = Mac.image_width(cg)
     let h = Mac.image_height(cg)
@@ -31,7 +31,7 @@ priv fn rgba_data(cg: u64) -> u64 needs { Mac } {
 
 /// Adds the part of `cg` that wasn't in the previous frame, up to `most` rows in all.
 /// Answers false when there are no pixels. The caller keeps `all` and `frame` alive.
-pub fn Reel.add(mut r: Reel, cg: u64, most: u64) -> bool needs { Mac } {
+pub fn Reel.add(mut r: Reel, cg: u64, most: u64) -> bool needs { Mac, macui.AppKit } {
     let data = rgba_data(cg)
     if data == 0 { return false }
     let w = Mac.image_width(cg)
@@ -66,7 +66,7 @@ pub fn Reel.add(mut r: Reel, cg: u64, most: u64) -> bool needs { Mac } {
 }
 
 /// The stitched picture, or 0 when nothing was gathered.
-pub fn Reel.image(r: Reel, scale: f64) -> u64 needs { Mac } {
+pub fn Reel.image(r: Reel, scale: f64) -> u64 needs { Mac, macui.AppKit } {
     if r.w == 0 || r.total == 0 || msg(r.all, c"length") < r.w * r.total * 4 { return 0 }
     let space = Mac.rgb_space()
     let from = Mac.provider_from_data(r.all)
@@ -79,7 +79,7 @@ pub fn Reel.image(r: Reel, scale: f64) -> u64 needs { Mac } {
 }
 
 /// Scrolls down by `points` with the mouse at `p`, counted from the top left of the first screen.
-pub fn scroll_at(p: Pt, points: f64) needs { Mac } {
+pub fn scroll_at(p: Pt, points: f64) needs { Mac, macui.AppKit } {
     let move_there = Mac.mouse_event(0, 5, p, 0)
     if move_there != 0 {
         Mac.event_post(0, move_there)
@@ -95,7 +95,7 @@ pub fn scroll_at(p: Pt, points: f64) needs { Mac } {
 
 // ---- The interactive session ----
 
-pub fn save_reel(s: u64, r: Reel) needs { Mac } {
+pub fn save_reel(s: u64, r: Reel) needs { Mac, macui.AppKit } {
     set_prop(s, c"lcAll", r.all)
     set_prop(s, c"lcFrame", r.frame)
     set_word(s, c"lcWide", r.w)
@@ -103,7 +103,7 @@ pub fn save_reel(s: u64, r: Reel) needs { Mac } {
     set_word(s, c"lcTotal", r.total)
     set_word(s, c"lcStalls", r.stalls)
 }
-pub fn load_reel(s: u64) -> Reel needs { Mac } {
+pub fn load_reel(s: u64) -> Reel needs { Mac, macui.AppKit } {
     Reel {
         w: prop(s, c"lcWide")
         last_h: prop(s, c"lcLastHigh")
@@ -114,7 +114,7 @@ pub fn load_reel(s: u64) -> Reel needs { Mac } {
     }
 }
 
-pub fn start_scrolling(area: Rect, scale: f64) needs { Mac } {
+pub fn start_scrolling(area: Rect, scale: f64) needs { Mac, macui.AppKit } {
     let screen = screen_under_mouse()
     let s = new(c"LancetScroll")
     set_rect(s, c"lcRect", area)
@@ -145,22 +145,22 @@ pub fn start_scrolling(area: Rect, scale: f64) needs { Mac } {
 
 @c_fn("lc_scroll_key")
 pub fn lc_scroll_key(b: u64, event: u64) {
-    provide { Mac } { if key_code(event) == KEY_ESC { finish_scrolling(captured(b)) } }
+    provide { Mac, macui.AppKit } { if key_code(event) == KEY_ESC { finish_scrolling(captured(b)) } }
 }
 @c_fn("lc_scroll_stop")
 pub fn lc_scroll_stop(this: u64, cmd: u64, sender: u64) {
-    provide { Mac } { finish_scrolling(this) }
+    provide { Mac, macui.AppKit } { finish_scrolling(this) }
 }
 @c_fn("lc_scroll_tick")
 pub fn lc_scroll_tick(b: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let s = captured(b)
         if prop(s, c"lcStopped") == 0 { shoot_screen(prop(s, c"lcScreen"), .ScrollStep, s) }
     }
 }
 
 /// One frame arrived: stitch it, then scroll on or stop.
-pub fn scroll_step(s: u64, cg: u64, scale: f64) needs { Mac } {
+pub fn scroll_step(s: u64, cg: u64, scale: f64) needs { Mac, macui.AppKit } {
     if prop(s, c"lcStopped") != 0 { return }
     let set = cfg()
     let zoom = real(s, c"lcZoom")
@@ -187,7 +187,7 @@ pub fn scroll_step(s: u64, cg: u64, scale: f64) needs { Mac } {
     on_main_after(0.55 - set.scroll_speed.to_f64() / 100.0 * 0.35, Mac.scroll_tick_cb().raw(), s)
 }
 
-priv fn finish_scrolling(s: u64) needs { Mac } {
+priv fn finish_scrolling(s: u64) needs { Mac, macui.AppKit } {
     if prop(s, c"lcStopped") != 0 { return }
     let _ = Mac.autorelease(Mac.retain(s))
     set_word(s, c"lcStopped", 1)

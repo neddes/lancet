@@ -5,7 +5,7 @@ namespace lancet
 
 /// Puts a label's top left corner at `p`, counted from the top left of a picture of `size`, or as
 /// near as it can be with the whole label in view.
-priv fn place_label(mut m: Mark, p: Pt, size: Pt) needs { Mac } {
+priv fn place_label(mut m: Mark, p: Pt, size: Pt) needs { Mac, macui.AppKit } {
     let text = label_size(m)
     let side = if m.filled { LABEL_SIDE } else { 0.0 }
     let edge = if m.filled { LABEL_EDGE } else { 0.0 }
@@ -15,7 +15,7 @@ priv fn place_label(mut m: Mark, p: Pt, size: Pt) needs { Mac } {
 }
 
 /// The mark an op stands for in a picture of `size` points.
-priv fn mark_from(s: Scene, op: AnnotateOp, size: Pt) -> Option<Mark> needs { Mac } {
+priv fn mark_from(s: Scene, op: AnnotateOp, size: Pt) -> Option<Mark> needs { Mac, macui.AppKit } {
     let kind = op.kind
     let style = op.style
     let high = size.y
@@ -82,7 +82,7 @@ pub fn annotate_trouble(size: Pt, req: CliRequest) -> str {
 }
 
 /// Crop, marks, frame, resize: in that order.
-pub fn annotate_image(image: u64, scale: f64, req: CliRequest) -> u64 needs { Mac } {
+pub fn annotate_image(image: u64, scale: f64, req: CliRequest) -> u64 needs { Mac, macui.AppKit } {
     if image == 0 { return 0 }
     let s = Scene { scale: std.f64.max(1.0, scale) }
     let size = image_size(image)

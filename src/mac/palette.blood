@@ -29,7 +29,7 @@ priv fn entries() -> Vec<Entry> {
 priv fn section(i: u64) -> str { if i < CAPTURES { "Capture" } else { "More tools" } }
 
 /// Which entries match what is typed.
-priv fn matching(p: u64) -> Vec<u64> needs { Mac } {
+priv fn matching(p: u64) -> Vec<u64> needs { Mac, macui.AppKit } {
     let q = std.text.lower(text_of(msg(prop(p, c"lcSearch"), c"stringValue")).trim())
     let all = entries()
     let out: Vec<u64> = []
@@ -42,7 +42,7 @@ priv fn matching(p: u64) -> Vec<u64> needs { Mac } {
 priv const PALETTE_W: f64 = 480.0
 priv const PALETTE_H: f64 = 552.0
 
-priv fn palette_new() -> u64 needs { Mac } {
+priv fn palette_new() -> u64 needs { Mac, macui.AppKit } {
     let win = window_new(c"LancetKeyPanel", rect(0.0, 0.0, PALETTE_W, PALETTE_H), 32768)
     float_window(win, 5)
     call1(win, c"setAppearance:", dark())
@@ -87,7 +87,7 @@ priv fn palette_new() -> u64 needs { Mac } {
     p
 }
 
-priv fn rebuild(p: u64) needs { Mac } {
+priv fn rebuild(p: u64) needs { Mac, macui.AppKit } {
     let list = prop(p, c"lcList")
     clear_views(list)
     let b = bounds(list)
@@ -113,7 +113,7 @@ priv fn rebuild(p: u64) needs { Mac } {
         row(p, list, all[i], n, rect(10.0, y, b.w - 20.0, 26.0))
     }
 }
-priv fn row(p: u64, list: u64, e: Entry, n: u64, r: Rect) needs { Mac } {
+priv fn row(p: u64, list: u64, e: Entry, n: u64, r: Rect) needs { Mac, macui.AppKit } {
     let on = n == prop(p, c"lcRow")
     let b = hit_area(list, r, p, c"rowClicked:")
     call1(b, c"setTag:", n)
@@ -132,7 +132,7 @@ priv fn row(p: u64, list: u64, e: Entry, n: u64, r: Rect) needs { Mac } {
     }
 }
 
-priv fn run_row(p: u64, n: u64) needs { Mac } {
+priv fn run_row(p: u64, n: u64) needs { Mac, macui.AppKit } {
     let shown = matching(p)
     if n >= shown.len() { return }
     hide(msg(p, c"window"))
@@ -148,7 +148,7 @@ priv fn run_row(p: u64, n: u64) needs { Mac } {
 
 @c_fn("lc_palette_action")
 pub fn lc_palette_action(this: u64, cmd: u64, sender: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         if cmd == sel(c"rowClicked:") {
             run_row(this, msg(sender, c"tag"))
         } else if cmd == sel(c"controlTextDidChange:") {
@@ -161,7 +161,7 @@ pub fn lc_palette_action(this: u64, cmd: u64, sender: u64) {
 }
 @c_fn("lc_palette_command")
 pub fn lc_palette_command(this: u64, cmd: u64, control: u64, text: u64, command: u64) -> bool {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let n = matching(this).len()
         let at = prop(this, c"lcRow")
         if command == sel(c"cancelOperation:") {
@@ -181,7 +181,7 @@ pub fn lc_palette_command(this: u64, cmd: u64, control: u64, text: u64, command:
 }
 
 /// Opens the palette over editor `e`, or in the middle of the screen when it is 0.
-pub fn open_palette(e: u64) needs { Mac } {
+pub fn open_palette(e: u64) needs { Mac, macui.AppKit } {
     if global(c"lcPalette") == 0 { set_global(c"lcPalette", palette_new()) }
     let p = global(c"lcPalette")
     set_word(p, c"lcEditor", e)
@@ -195,14 +195,14 @@ pub fn open_palette(e: u64) needs { Mac } {
     bring_forward(win)
     call1(win, c"makeFirstResponder:", prop(p, c"lcSearch"))
 }
-pub fn open_palette_anywhere() needs { Mac } { open_palette(last_editor()) }
+pub fn open_palette_anywhere() needs { Mac, macui.AppKit } { open_palette(last_editor()) }
 /// The palette's window while it is on screen, or 0.
-pub fn palette_window() -> u64 needs { Mac } {
+pub fn palette_window() -> u64 needs { Mac, macui.AppKit } {
     let win = msg(global(c"lcPalette"), c"window")
     if win != 0 && flag(win, c"isVisible") { win } else { 0 }
 }
 
-pub fn install_palette_classes() needs { Mac } {
+pub fn install_palette_classes() needs { Mac, macui.AppKit } {
     let p = class_begin(c"LancetPalette", c"NSWindowController")
     let a = Mac.palette_action_cb().raw()
     method(p, c"rowClicked:", VOID_OBJ, a)

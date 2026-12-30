@@ -2,7 +2,9 @@ Package {
     name: "lancet"
     version: "0.1.0"
     entry: "lancet.main"
-    toolchain: "0.0.26"
+    deps: [
+        Dep { name: "macui", allow_ffi: true }
+    ]
     ffi: Ffi {
         symbols: [
             "bs_core_*", "lc_*",

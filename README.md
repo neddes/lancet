@@ -2,7 +2,7 @@
 
 **Screenshots for humans and agents. The image engine is written in pure [Blood](https://blood-lang.org/).**
 
-A native macOS menu-bar app and a command line tool in one 0.9 MB binary (1.2 MB `.app`). PNG encoding, wallpaper framing and shadows, and the socket behind the CLI are all Blood, with no C image libraries and no Electron.
+A native macOS menu-bar app and a command line tool in one 1 MB binary (1.3 MB `.app`). PNG encoding, wallpaper framing and shadows, and the socket behind the CLI are all Blood, with no C image libraries and no Electron.
 
 ![The Lancet editor, captured with Lancet](docs/screenshots/01-editor.jpg)
 

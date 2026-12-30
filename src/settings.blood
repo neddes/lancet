@@ -1,27 +1,21 @@
 namespace lancet
 
-@derive(std.Json, Copy, Eq)
-pub struct HotkeyBinding {
-    pub key_code: i32 = -1
-    pub modifiers: u32 = 0
-}
-
 @derive(std.Json, Copy)
 pub struct HotkeySettings {
     // Shift+Cmd+1 (kVK_ANSI_1 = 18), cmdKey=256, shiftKey=512 -> 768
-    pub fullscreen: HotkeyBinding = HotkeyBinding { key_code: 18, modifiers: 768 }
+    pub fullscreen: macui.HotkeyBinding = macui.HotkeyBinding { key_code: 18, modifiers: 768 }
     // Shift+Cmd+2 (kVK_ANSI_2 = 19)
-    pub area: HotkeyBinding = HotkeyBinding { key_code: 19, modifiers: 768 }
+    pub area: macui.HotkeyBinding = macui.HotkeyBinding { key_code: 19, modifiers: 768 }
     // Unassigned by default
-    pub repeat_area: HotkeyBinding = HotkeyBinding { key_code: -1, modifiers: 0 }
-    pub any_window: HotkeyBinding = HotkeyBinding { key_code: -1, modifiers: 0 }
+    pub repeat_area: macui.HotkeyBinding = macui.HotkeyBinding { key_code: -1, modifiers: 0 }
+    pub any_window: macui.HotkeyBinding = macui.HotkeyBinding { key_code: -1, modifiers: 0 }
     // Shift+Cmd+3 (kVK_ANSI_3 = 20)
-    pub active_window: HotkeyBinding = HotkeyBinding { key_code: 20, modifiers: 768 }
+    pub active_window: macui.HotkeyBinding = macui.HotkeyBinding { key_code: 20, modifiers: 768 }
     // Shift+Cmd+4 (kVK_ANSI_4 = 21)
-    pub scrolling: HotkeyBinding = HotkeyBinding { key_code: 21, modifiers: 768 }
-    pub show_app: HotkeyBinding = HotkeyBinding { key_code: -1, modifiers: 0 }
+    pub scrolling: macui.HotkeyBinding = macui.HotkeyBinding { key_code: 21, modifiers: 768 }
+    pub show_app: macui.HotkeyBinding = macui.HotkeyBinding { key_code: -1, modifiers: 0 }
     // Ctrl+Opt+Cmd+O (kVK_ANSI_O = 31), ctrl=4096, opt=2048, cmd=256 -> 6400
-    pub ocr_qr: HotkeyBinding = HotkeyBinding { key_code: 31, modifiers: 6400 }
+    pub ocr_qr: macui.HotkeyBinding = macui.HotkeyBinding { key_code: 31, modifiers: 6400 }
 }
 
 @derive(std.Json)

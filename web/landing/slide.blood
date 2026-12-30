@@ -46,7 +46,7 @@ priv fn slide(mut v: web.View<web.NoMsg>) {
           <li><svg viewBox="0 0 44 32" aria-hidden="true"><rect class="on" x="12" y="2" width="20" height="28" rx="3" /><path class="on" d="M22 9v13m-4-4 4 4 4-4" /></svg>Page<kbd>⇧⌘4</kbd></li>
         </ul>
       </div>
-      <div class="tile t-size"><strong>0.9<span>MB</span></strong><p>One binary: app and command line.</p></div>
+      <div class="tile t-size"><strong>1<span>MB</span></strong><p>One binary: app and command line.</p></div>
       <div class="tile t-esc"><kbd>esc</kbd><div><h3>Copied. Closed.</h3><p>One key and you can paste.</p></div></div>
       <div class="tile t-blood"><svg viewBox="0 0 16 21" aria-hidden="true"><path fill="currentColor" d="M8 0C6 6 0 9 0 13a8 8 0 0 0 16 0c0-4-6-7-8-13Z" /></svg><div><h3>100% Blood</h3><p>No Objective-C, Swift or C.</p></div></div>
       <div class="tile t-find">

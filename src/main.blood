@@ -91,7 +91,7 @@ pub fn main() -> u8 {
         let settings = load_settings()
         let args = std.os.args()
         if args.is_empty() {
-            provide { Mac } { run_app() }
+            provide { Mac, macui.AppKit } { run_app() }
             return 0
         }
 
@@ -157,6 +157,6 @@ pub fn main() -> u8 {
             }
         }
 
-        provide { Mac } { run_cli(req) }
+        provide { Mac, macui.AppKit } { run_cli(req) }
     }
 }

@@ -17,7 +17,7 @@ priv struct Reply {
 priv fn failed(why: str) -> Reply { Reply { why: why.clone() } }
 
 /// macOS gives out black pictures while the screen is locked, and calls that a success.
-priv fn screen_locked() -> bool needs { Mac } {
+priv fn screen_locked() -> bool needs { Mac, macui.AppKit } {
     let info = Mac.session()
     if info == 0 { return false }
     let v = msg1(info, c"objectForKey:", lit(c"CGSSessionScreenIsLocked"))
@@ -38,17 +38,17 @@ priv const FOREVER: u64 = 18446744073709551615
 priv const NOW: u64 = 0
 
 /// A bare object with a semaphore that a callback signals.
-pub fn waiter() -> u64 needs { Mac } {
+pub fn waiter() -> u64 needs { Mac, macui.AppKit } {
     let w = new(c"NSObject")
     set_prop(w, c"lcSignal", Mac.autorelease(Mac.semaphore(0)))
     w
 }
-pub fn wait_for(w: u64, seconds: f64) needs { Mac } {
+pub fn wait_for(w: u64, seconds: f64) needs { Mac, macui.AppKit } {
     let _ = Mac.semaphore_wait(prop(w, c"lcSignal"), Mac.dispatch_time(NOW, (seconds * 1000000000.0).to_i64()))
 }
 @c_fn("lc_answer")
 pub fn lc_answer(b: u64, got: u64, error: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let w = captured(b)
         set_prop(w, c"lcGot", got)
         set_prop(w, c"lcError", error)
@@ -58,23 +58,23 @@ pub fn lc_answer(b: u64, got: u64, error: u64) {
 /// What a request gave, or 0 with the reason in `lcError`.
 @derive(Copy)
 pub struct Answer { pub got: u64, pub error: u64 }
-pub fn Answer.why(a: Answer, otherwise: str) -> str needs { Mac } {
+pub fn Answer.why(a: Answer, otherwise: str) -> str needs { Mac, macui.AppKit } {
     let t = text_of(msg(a.error, c"localizedDescription"))
     if is_screen_capture_denied(a.error) {
         return if t.is_empty() { "Screen Recording permission needed" } else { "Screen Recording permission needed ($t)" }
     }
     if t.is_empty() { otherwise.clone() } else { t }
 }
-pub fn answer_of(w: u64) -> Answer needs { Mac } { Answer { got: prop(w, c"lcGot"), error: prop(w, c"lcError") } }
+pub fn answer_of(w: u64) -> Answer needs { Mac, macui.AppKit } { Answer { got: prop(w, c"lcGot"), error: prop(w, c"lcError") } }
 
-priv fn on_screen() -> Answer needs { Mac } {
+priv fn on_screen() -> Answer needs { Mac, macui.AppKit } {
     let w = waiter()
     shareable(false, block(Mac.answer_cb().raw(), w))
     wait_for(w, 4.0)
     answer_of(w)
 }
 /// `filter` as a `CGImage`, `size` points at `scale`.
-priv fn take(filter: u64, size: Pt, scale: f64, no_shadow: bool) -> Answer needs { Mac } {
+priv fn take(filter: u64, size: Pt, scale: f64, no_shadow: bool) -> Answer needs { Mac, macui.AppKit } {
     let w = waiter()
     let c = stream_config(size.x, size.y, scale)
     call1(c, c"setIgnoreShadowsSingleWindow:", if no_shadow { 1 } else { 0 })
@@ -82,13 +82,13 @@ priv fn take(filter: u64, size: Pt, scale: f64, no_shadow: bool) -> Answer needs
     wait_for(w, 4.0)
     answer_of(w)
 }
-priv fn take_display(display: u64, without: u64, scale: f64) -> Answer needs { Mac } {
+priv fn take_display(display: u64, without: u64, scale: f64) -> Answer needs { Mac, macui.AppKit } {
     let size = pt(msg(display, c"width").to_f64(), msg(display, c"height").to_f64())
     take(display_filter(display, without), size, scale, false)
 }
 
 /// The first display. When ScreenCaptureKit won't, `screencapture` might.
-priv fn take_screen(scale: f64) -> Answer needs { Mac } {
+priv fn take_screen(scale: f64) -> Answer needs { Mac, macui.AppKit } {
     let content = on_screen()
     let d = first(msg(content.got, c"displays"))
     let shot = if d == 0 { Answer { got: 0, error: content.error } } else { take_display(d, array([]), scale) }
@@ -106,14 +106,13 @@ priv fn take_screen(scale: f64) -> Answer needs { Mac } {
 // ---- Picking a window ----
 
 /// The window the request asks for, or else the frontmost one that isn't Lancet's.
-priv fn find_window(content: u64, req: CliRequest, least: f64) -> u64 needs { Mac } {
+priv fn find_window(content: u64, req: CliRequest, least: f64) -> u64 needs { Mac, macui.AppKit } {
     let app_name = std.text.lower(req.app_filter)
     let title = std.text.lower(req.title_filter)
     let me = Mac.getpid()
-    let all = msg(content, c"windows")
+    let all = ordered_windows(content, least, false)
     for i in 0..count(all) {
         let w = at(all, i)
-        if !is_normal_window(w, least) { continue }
         if req.window_id > 0 {
             if msg(w, c"windowID").to_u32() == req.window_id { return w }
             continue
@@ -125,7 +124,7 @@ priv fn find_window(content: u64, req: CliRequest, least: f64) -> u64 needs { Ma
     }
     0
 }
-priv fn owner_name(w: u64) -> str needs { Mac } { text_of(msg(msg(w, c"owningApplication"), c"applicationName")) }
+priv fn owner_name(w: u64) -> str needs { Mac, macui.AppKit } { text_of(msg(msg(w, c"owningApplication"), c"applicationName")) }
 
 @derive(std.Json)
 priv struct WindowRow {
@@ -142,14 +141,13 @@ priv fn pad(text: str, wide: u64, left: bool) -> str {
     let gap = " ".repeat(if n < wide { wide - n } else { 0 })
     if left { "$gap$text" } else { "$text$gap" }
 }
-priv fn list_windows(req: CliRequest) -> Reply needs { Mac } {
+priv fn list_windows(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     let content = on_screen()
     if content.got == 0 { return failed("ScreenCaptureKit error: ${content.why("no windows")}") }
     let rows: Vec<WindowRow> = []
-    let all = msg(content.got, c"windows")
+    let all = ordered_windows(content.got, 30.0, false)
     for i in 0..count(all) {
         let w = at(all, i)
-        if !is_normal_window(w, 30.0) { continue }
         let f = rect_of(w, c"frame")
         rows.push(WindowRow {
             id: msg(w, c"windowID").to_u32()
@@ -174,17 +172,17 @@ priv fn list_windows(req: CliRequest) -> Reply needs { Mac } {
 
 @c_fn("lc_copy_image")
 pub fn lc_copy_image(b: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let pair = captured(b)
         let _ = copy_image(first(pair), num(last(pair), c"doubleValue"))
     }
 }
 @c_fn("lc_copy_text")
 pub fn lc_copy_text(b: u64) {
-    provide { Mac } { copy_text(text_of(captured(b))) }
+    provide { Mac, macui.AppKit } { copy_text(text_of(captured(b))) }
 }
 /// Runs a block on the main thread and waits for it.
-priv fn on_main_now(invoke: u64, plain: u64) needs { Mac } { Mac.dispatch_sync(main_queue(), block(invoke, plain)) }
+priv fn on_main_now(invoke: u64, plain: u64) needs { Mac, macui.AppKit } { Mac.dispatch_sync(main_queue(), block(invoke, plain)) }
 
 @derive(std.Json)
 priv struct ImageReply {
@@ -195,7 +193,7 @@ priv struct ImageReply {
     pub height_pt: i64 = 0
     pub scale: f64 = 1.0
 }
-priv fn hand_over(img: u64, scale: f64, req: CliRequest) -> Reply needs { Mac } {
+priv fn hand_over(img: u64, scale: f64, req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     if img == 0 { return failed("there is no picture there") }
     if req.copy {
         if on_main_thread() {
@@ -231,7 +229,7 @@ priv fn hand_over(img: u64, scale: f64, req: CliRequest) -> Reply needs { Mac } 
 // ---- Commands ----
 
 /// The requested part of a picture; all of it without `--rect`.
-priv fn cut(cg: u64, scale: f64, req: CliRequest) -> u64 needs { Mac } {
+priv fn cut(cg: u64, scale: f64, req: CliRequest) -> u64 needs { Mac, macui.AppKit } {
     if !req.has_rect { return cg }
     let part = Mac.image_crop(cg, rect(req.rx * scale, req.ry * scale, req.rw * scale, req.rh * scale))
     if part == 0 { 0 } else { Mac.autorelease(part) }
@@ -239,10 +237,10 @@ priv fn cut(cg: u64, scale: f64, req: CliRequest) -> u64 needs { Mac } {
 
 @c_fn("lc_pick_for_caller")
 pub fn lc_pick_for_caller(b: u64) {
-    provide { Mac } { pick(false, .Caller, captured(b)) }
+    provide { Mac, macui.AppKit } { pick(false, .Caller, captured(b)) }
 }
 /// Lets the user drag an area and waits for it, however long it takes.
-priv fn pick_and_wait(req: CliRequest) -> Reply needs { Mac } {
+priv fn pick_and_wait(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     let w = waiter()
     if on_main_thread() {
         pick(false, .Caller, w)
@@ -256,7 +254,7 @@ priv fn pick_and_wait(req: CliRequest) -> Reply needs { Mac } {
     hand_over(img, real(w, c"lcScale"), req)
 }
 
-priv fn shoot_display(req: CliRequest) -> Reply needs { Mac } {
+priv fn shoot_display(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     if req.cmd == "area" && !req.has_rect { return pick_and_wait(req) }
     let scale = screen_scale()
     let shot = take_screen(scale)
@@ -267,7 +265,7 @@ priv fn shoot_display(req: CliRequest) -> Reply needs { Mac } {
     hand_over(if framed { compose_window(cg, scale, main_screen()) } else { image_from_cg(cg, scale) }, scale, req)
 }
 
-priv fn shoot_app_window(req: CliRequest) -> Reply needs { Mac } {
+priv fn shoot_app_window(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     let content = on_screen()
     if content.got == 0 { return failed(content.why("no windows")) }
     let w = find_window(content.got, req, 30.0)
@@ -279,7 +277,7 @@ priv fn shoot_app_window(req: CliRequest) -> Reply needs { Mac } {
     hand_over(compose_window(shot.got, scale, main_screen()), scale, req)
 }
 
-priv fn scroll_and_stitch(req: CliRequest) -> Reply needs { Mac } {
+priv fn scroll_and_stitch(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     let content = on_screen()
     let d = first(msg(content.got, c"displays"))
     if d == 0 { return failed("scrolling capture needs Screen Recording permission (${content.why("no display")})") }
@@ -358,7 +356,7 @@ priv fn boxes_of(f: Found, size: Pt) -> Vec<TextBox> {
     out
 }
 
-priv fn recognize(req: CliRequest) -> Reply needs { Mac } {
+priv fn recognize(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     let cg: u64 = 0
     let size = Pt {}
     if !req.target_path.is_empty() {
@@ -396,7 +394,7 @@ priv fn recognize(req: CliRequest) -> Reply needs { Mac } {
     Reply { code: 0, text }
 }
 
-priv fn annotate(req: CliRequest) -> Reply needs { Mac } {
+priv fn annotate(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     let src = image_file(req.target_path)
     let size = if src == 0 { Pt {} } else { image_size(src) }
     if size.x <= 0.0 || size.y <= 0.0 {
@@ -416,7 +414,7 @@ priv fn annotate(req: CliRequest) -> Reply needs { Mac } {
     hand_over(annotate_image(src, scale, req), scale, req)
 }
 
-priv fn run_request(req: CliRequest) -> Reply needs { Mac } {
+priv fn run_request(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     // `--bg` holds for this request only.
     let usual = cfg().window_bg
     if !req.bg_override.is_empty() { edit_cfg() { s => s.window_bg = req.bg_override.clone() } }
@@ -446,14 +444,14 @@ priv fn run_request(req: CliRequest) -> Reply needs { Mac } {
 
 @c_fn("lc_show_editor")
 pub fn lc_show_editor(b: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let pair = captured(b)
         open_editor(first(pair), num(last(pair), c"doubleValue"))
     }
 }
 @c_fn("lc_show_prefs")
 pub fn lc_show_prefs(b: u64) {
-    provide { Mac } { show_prefs(msg(captured(b), c"longValue")) }
+    provide { Mac, macui.AppKit } { show_prefs(msg(captured(b), c"longValue")) }
 }
 
 priv fn needs_screen_capture(req: CliRequest) -> bool {
@@ -462,7 +460,7 @@ priv fn needs_screen_capture(req: CliRequest) -> bool {
 }
 
 /// Answers one request from the socket, off the main thread.
-pub fn answer_request(raw: [u8]) -> (u8, Vec<u8>) needs { Mac } {
+pub fn answer_request(raw: [u8]) -> (u8, Vec<u8>) needs { Mac, macui.AppKit } {
     let pool = Mac.pool_push()
     let req = std.json.decode_bytes<CliRequest>(raw) catch { std.json.Bad { .. } => {
         Mac.pool_pop(pool)
@@ -487,7 +485,7 @@ pub fn answer_request(raw: [u8]) -> (u8, Vec<u8>) needs { Mac } {
 
 // ---- In a process of its own ----
 
-pub fn run_cli(req: CliRequest) -> u8 needs { Mac, std.sys.Stdio } {
+pub fn run_cli(req: CliRequest) -> u8 needs { Mac, macui.AppKit, std.sys.Stdio } {
     let pool = Mac.pool_push()
     call1(app(), c"setActivationPolicy:", 1)
     call(app(), c"finishLaunching")

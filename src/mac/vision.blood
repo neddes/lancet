@@ -9,14 +9,14 @@ pub struct Found { pub codes: Vec<str> = [], pub lines: Vec<str> = [], pub spots
 /// Codes win over text: a QR code is what you were pointing at.
 pub fn Found.text(f: Found) -> str { std.text.join(if f.codes.is_empty() { f.lines.clone() } else { f.codes.clone() }, "\n") }
 
-priv fn found_at(mut f: Found, seen: u64, words: u64, qr: bool) needs { Mac } {
+priv fn found_at(mut f: Found, seen: u64, words: u64, qr: bool) needs { Mac, macui.AppKit } {
     let t = text_of(words)
     if t.is_empty() { return }
     f.spots.push(Spot { text: t.clone(), qr, at: rect_of(seen, c"boundingBox") })
     if qr { f.codes.push(t) } else { f.lines.push(t) }
 }
 
-pub fn read_picture(cg: u64) -> Found needs { Mac } {
+pub fn read_picture(cg: u64) -> Found needs { Mac, macui.AppKit } {
     let codes = new(c"VNDetectBarcodesRequest")
     let text = new(c"VNRecognizeTextRequest")
     call1(text, c"setRecognitionLevel:", 0)
@@ -32,17 +32,17 @@ pub fn read_picture(cg: u64) -> Found needs { Mac } {
 }
 
 /// Reads `img` in the background and puts what it finds on the clipboard.
-pub fn read_text_in(img: u64) needs { Mac } {
+pub fn read_text_in(img: u64) needs { Mac, macui.AppKit } {
     let cg = cg_of(img)
     if cg != 0 { Mac.dispatch_async(Mac.dispatch_queue(25, 0), block(Mac.read_cb().raw(), cg)) }
 }
 @c_fn("lc_read")
 pub fn lc_read(b: u64) {
-    provide { Mac } { on_main(Mac.read_done_cb().raw(), ns(read_picture(captured(b)).text())) }
+    provide { Mac, macui.AppKit } { on_main(Mac.read_done_cb().raw(), ns(read_picture(captured(b)).text())) }
 }
 @c_fn("lc_read_done")
 pub fn lc_read_done(b: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let t = text_of(captured(b))
         if t.is_empty() {
             notify("No Text or QR Found")

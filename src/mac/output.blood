@@ -7,7 +7,7 @@ namespace lancet
 pub struct Pixels { pub at: u64, pub w: u64, pub h: u64, pub row: u64 }
 
 pub fn Pixels.len(p: Pixels) -> u64 { p.row * p.h }
-pub fn pixels_of(rep: u64) -> Pixels needs { Mac } {
+pub fn pixels_of(rep: u64) -> Pixels needs { Mac, macui.AppKit } {
     Pixels {
         at: msg(rep, c"bitmapData")
         w: msg(rep, c"pixelsWide")
@@ -16,7 +16,7 @@ pub fn pixels_of(rep: u64) -> Pixels needs { Mac } {
     }
 }
 
-priv fn flatten(image: u64, scale: f64) -> u64 needs { Mac } {
+priv fn flatten(image: u64, scale: f64) -> u64 needs { Mac, macui.AppKit } {
     if image == 0 { return 0 }
     let size = image_size(image)
     if size.x <= 0.0 || size.y <= 0.0 { return 0 }
@@ -33,12 +33,12 @@ priv fn flatten(image: u64, scale: f64) -> u64 needs { Mac } {
     rep
 }
 
-priv fn encoded(rep: u64, kind: u64, properties: u64) -> u64 needs { Mac } {
+priv fn encoded(rep: u64, kind: u64, properties: u64) -> u64 needs { Mac, macui.AppKit } {
     msg2(rep, c"representationUsingType:properties:", kind, properties)
 }
 
 /// PNG bytes as `NSData`, written by Lancet's own encoder.
-priv fn png_data(rep: u64, scale: f64) -> u64 needs { Mac } {
+priv fn png_data(rep: u64, scale: f64) -> u64 needs { Mac, macui.AppKit } {
     let p = pixels_of(rep)
     if p.at == 0 || p.w == 0 || p.h == 0 { return 0 }
     let cap = p.w * p.h * 4 + 65536
@@ -51,7 +51,7 @@ priv fn png_data(rep: u64, scale: f64) -> u64 needs { Mac } {
     out
 }
 
-pub fn copy_image(image: u64, backing: f64) -> bool needs { Mac } {
+pub fn copy_image(image: u64, backing: f64) -> bool needs { Mac, macui.AppKit } {
     let scale = if cfg().copy_as_retina { std.f64.max(1.0, backing) } else { 1.0 }
     let rep = flatten(image, scale)
     if rep == 0 { return false }
@@ -67,21 +67,21 @@ pub fn copy_image(image: u64, backing: f64) -> bool needs { Mac } {
     call2(board, c"setData:forType:", tiff, constant(c"NSPasteboardTypeTIFF"))
     true
 }
-pub fn copy_text(text: str) needs { Mac } {
+pub fn copy_text(text: str) needs { Mac, macui.AppKit } {
     let board = msg(cls(c"NSPasteboard"), c"generalPasteboard")
     call(board, c"clearContents")
     call2(board, c"setString:forType:", ns(text), constant(c"NSPasteboardTypeString"))
 }
 
-priv fn file_manager() -> u64 needs { Mac } { msg(cls(c"NSFileManager"), c"defaultManager") }
-pub fn make_dirs(path: str) needs { Mac } {
+priv fn file_manager() -> u64 needs { Mac, macui.AppKit } { msg(cls(c"NSFileManager"), c"defaultManager") }
+pub fn make_dirs(path: str) needs { Mac, macui.AppKit } {
     let _ = Mac.b4(file_manager(), sel(c"createDirectoryAtPath:withIntermediateDirectories:attributes:error:"), ns(path), 1, 0, 0)
 }
-pub fn remove_file(path: str) needs { Mac } { call2(file_manager(), c"removeItemAtPath:error:", ns(path), 0) }
-pub fn home() -> str needs { Mac } { text_of(Mac.home_dir()) }
+pub fn remove_file(path: str) needs { Mac, macui.AppKit } { call2(file_manager(), c"removeItemAtPath:error:", ns(path), 0) }
+pub fn home() -> str needs { Mac, macui.AppKit } { text_of(Mac.home_dir()) }
 
 /// `Lancet 2026-01-31 at 09.41.00.png` in the screenshots folder, numbered when it is taken.
-priv fn fresh_path(folder: str, jpeg: bool) -> str needs { Mac } {
+priv fn fresh_path(folder: str, jpeg: bool) -> str needs { Mac, macui.AppKit } {
     let dir = if folder.is_empty() { std.path.join(home(), "Desktop") } else { folder.clone() }
     make_dirs(dir)
     let f = new(c"NSDateFormatter")
@@ -97,7 +97,7 @@ priv fn fresh_path(folder: str, jpeg: bool) -> str needs { Mac } {
     out
 }
 
-priv fn jpeg_data(rep: u64, quality: f64) -> u64 needs { Mac } {
+priv fn jpeg_data(rep: u64, quality: f64) -> u64 needs { Mac, macui.AppKit } {
     let props = dict()
     let q = boxed(quality)
     let cg = msg(rep, c"CGImage")
@@ -118,7 +118,7 @@ priv fn jpeg_data(rep: u64, quality: f64) -> u64 needs { Mac } {
 
 /// Saves to `path`, or to a fresh name in the screenshots folder when it is empty.
 /// Answers the path written, or nothing when it failed.
-pub fn save_image(image: u64, backing: f64, path: str) -> str needs { Mac } {
+pub fn save_image(image: u64, backing: f64, path: str) -> str needs { Mac, macui.AppKit } {
     let s = cfg()
     let scale = if s.downscale_retina { 1.0 } else { std.f64.max(1.0, backing) }
     let rep = flatten(image, scale)
@@ -147,8 +147,11 @@ pub fn save_image(image: u64, backing: f64, path: str) -> str needs { Mac } {
 }
 
 /// What the settings ask for once a picture is taken.
-pub fn captured_image(image: u64, scale: f64, area: bool) needs { Mac } {
+pub fn captured_image(image: u64, scale: f64, area: bool) needs { Mac, macui.AppKit } {
     if image == 0 { return }
+    set_global(c"lcLastImage", image)
+    set_real(image, c"lcScale", scale)
+    set_global(c"lcLastEditor", 0)
     let s = cfg()
     if s.play_sound { call(msg1(cls(c"NSSound"), c"soundNamed:", lit(c"Pop")), c"play") }
     if s.after_copy { let _ = copy_image(image, scale) }

@@ -5,13 +5,11 @@ namespace lancet
 // Every control is a `LancetControl` with a kind, the setting it belongs to and a value. A click
 // changes the value, redraws, and ends in `changed`, which writes the setting.
 
-priv fn side() -> u64 needs { Mac } { rgb(0.075, 0.075, 0.086, 1.0) }
-priv fn surface() -> u64 needs { Mac } { rgb(0.090, 0.090, 0.102, 1.0) }
-priv fn raised() -> u64 needs { Mac } { rgb(0.155, 0.155, 0.175, 1.0) }
-priv fn line_color() -> u64 needs { Mac } { white(1.0, 0.095) }
-priv fn text_color() -> u64 needs { Mac } { rgb(0.933, 0.933, 0.945, 1.0) }
-priv fn muted() -> u64 needs { Mac } { rgb(0.565, 0.565, 0.605, 1.0) }
-priv fn red(a: f64) -> u64 needs { Mac } { rgb(0.941, 0.180, 0.247, a) }
+priv fn side() -> u64 needs { macui.AppKit } { macui.col_sidebar() }
+priv fn surface() -> u64 needs { macui.AppKit } { macui.col_surface() }
+priv fn line_color() -> u64 needs { macui.AppKit } { macui.col_line() }
+priv fn text_color() -> u64 needs { macui.AppKit } { macui.col_text() }
+priv fn muted() -> u64 needs { macui.AppKit } { macui.col_muted() }
 
 // ---- Controls ----
 
@@ -43,7 +41,7 @@ priv const BACKINGS: [Backing; 4] = [
 ]
 
 /// `value`: on or off, the chosen segment, or the chosen tab. `index` tells tabs and cards apart.
-priv fn control(p: u64, parent: u64, r: Rect, kind: u64, s: Setting, text: u64, index: u64, value: u64) -> u64 needs { Mac } {
+priv fn control(p: u64, parent: u64, r: Rect, kind: u64, s: Setting, text: u64, index: u64, value: u64) -> u64 needs { Mac, macui.AppKit } {
     let v = view_new(c"LancetControl", r)
     set_word(v, c"lcKind", kind)
     for i in 0..SETTINGS.len() { if SETTINGS[i] == s { set_word(v, c"lcSetting", i) } }
@@ -58,7 +56,7 @@ priv fn bit(on: bool) -> u64 { if on { 1 } else { 0 } }
 
 @c_fn("lc_control_draw")
 pub fn lc_control_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let b = bounds(this)
         let text = prop(this, c"lcText")
         let value = prop(this, c"lcValue")
@@ -74,7 +72,7 @@ pub fn lc_control_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) 
 }
 @c_fn("lc_control_mouse")
 pub fn lc_control_mouse(this: u64, cmd: u64, event: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         // Switching tabs throws controls away, perhaps this one.
         let _ = Mac.autorelease(Mac.retain(this))
         let value = prop(this, c"lcValue")
@@ -93,61 +91,25 @@ pub fn lc_control_mouse(this: u64, cmd: u64, event: u64) {
     }
 }
 
-priv fn centered(text: u64, x: f64, h: f64, style: u64) needs { Mac } {
-    draw_text(text, x, std.f64.floor((h - measure(text, style).y) * 0.5) + 0.5, style)
-}
 priv const TAB_ICONS: [std.ffi.CStr; 4] = [c"slider.horizontal.3", c"keyboard", c"arrow.up.to.line", c"terminal"]
-priv fn draw_tab(b: Rect, i: u64, text: u64, on: bool) needs { Mac } {
-    if on { pill(b.inset(0.5, 0.5), 8.0, raised(), white(1.0, 0.08), 0.75) }
-    let color = if on { text_color() } else { muted() }
-    draw_symbol(TAB_ICONS[i], 13.5, if on { SEMIBOLD } else { REGULAR }, color, 12.0, b.h)
-    centered(text, 36.0, b.h, attrs(font(13.0, if on { MEDIUM } else { REGULAR }), color))
+priv fn draw_tab(b: Rect, i: u64, text: u64, on: bool) needs { macui.AppKit } {
+    macui.draw_sidebar_tab(mr(b), TAB_ICONS[i], text, on)
 }
-priv fn draw_folder(b: Rect, text: u64) needs { Mac } {
-    pill(b.inset(0.5, 0.5), 7.0, raised(), line_color(), 0.85)
-    draw_symbol(c"folder", 12.5, MEDIUM, muted(), 10.0, b.h)
-    let at = rect(30.0, std.f64.floor((b.h - 16.0) * 0.5) + 0.5, b.w - 52.0, 16.0)
-    draw_text_in(text, at, attrs_para(font(12.0, MEDIUM), text_color(), 4, 5))
-    draw_symbol(c"chevron.down", 9.5, SEMIBOLD, muted(), 9.0 - b.w, b.h)
+priv fn draw_folder(b: Rect, text: u64) needs { macui.AppKit } {
+    macui.draw_folder_button(mr(b), text)
 }
-priv fn draw_check(b: Rect, text: u64, on: bool) needs { Mac } {
-    let r = rect(16.0, std.f64.floor((b.h - 16.0) * 0.5), 16.0, 16.0)
-    if on {
-        fill_round(r, 4.5, text_color())
-        let p = path()
-        width(p, 1.85)
-        round_caps(p)
-        round_joins(p)
-        elbow(p, pt(r.x + 3.8, r.y + 8.0), pt(r.x + 6.8, r.y + 4.8), pt(r.x + 12.2, r.y + 11.4))
-        stroke_with(side())
-        stroke(p)
-    } else {
-        pill(r, 4.5, white(1.0, 0.06), white(1.0, 0.20), 1.0)
-    }
-    centered(text, 42.0, b.h, attrs(font(12.5, REGULAR), text_color()))
+priv fn draw_check(b: Rect, text: u64, on: bool) needs { macui.AppKit } {
+    macui.draw_checkbox(mr(b), text, on)
 }
-priv fn draw_segment(b: Rect, names: u64, chosen: u64) needs { Mac } {
-    pill(b.inset(0.5, 0.5), 7.0, rgb(0.075, 0.075, 0.088, 1.0), line_color(), 0.75)
-    let pad = 2.5
-    let w = (b.w - pad * 2.0) / count(names).to_f64()
-    let h = b.h - pad * 2.0
-    for i in 0..count(names) {
-        let r = rect(pad + i.to_f64() * w, pad, w, h)
-        let on = i == chosen
-        if on { pill(r, 5.0, rgb(0.22, 0.22, 0.25, 1.0), white(1.0, 0.12), 0.6) }
-        let style = attrs_para(
-            font(11.5, if on { MEDIUM } else { REGULAR }), if on { text_color() } else { muted() }, 1, 0,
-        )
-        draw_text_in(at(names, i), rect(r.x, r.y + std.f64.floor((h - 15.0) * 0.5), w, 16.0), style)
-    }
+priv fn draw_segment(b: Rect, names: u64, chosen: u64) needs { macui.AppKit } {
+    macui.draw_segment(mr(b), names, chosen)
 }
-priv fn draw_switch(on: bool) needs { Mac } {
-    fill_round(rect(0.0, 2.0, 36.0, 20.0), 10.0, if on { red(1.0) } else { white(1.0, 0.16) })
-    fill_oval(rect(if on { 18.0 } else { 2.0 }, 4.0, 16.0, 16.0), plain_white())
+priv fn draw_switch(on: bool) needs { macui.AppKit } {
+    macui.draw_switch(on)
 }
 
 /// A small window on the background it stands for.
-priv fn draw_backing(b: Rect, i: u64, title: u64, on: bool) needs { Mac } {
+priv fn draw_backing(b: Rect, i: u64, title: u64, on: bool) needs { Mac, macui.AppKit } {
     let r = rect(2.0, 26.0, b.w - 4.0, b.h - 28.0)
     let shape = round_rect(r, 9.0)
     save_state()
@@ -213,17 +175,17 @@ priv fn draw_backing(b: Rect, i: u64, title: u64, on: bool) needs { Mac } {
 
 // ---- Recording a shortcut ----
 
-priv fn recorder(parent: u64, r: Rect, a: Action) needs { Mac } {
+priv fn recorder(parent: u64, r: Rect, a: Action) needs { Mac, macui.AppKit } {
     let v = view_new(c"LancetRecorder", r)
     set_word(v, c"lcAction", a.id())
     add(parent, v)
 }
-priv fn recorder_action(v: u64) -> Action needs { Mac } { action_of(prop(v, c"lcAction")) ?? .Fullscreen }
-priv fn record(v: u64, on: bool) needs { Mac } {
+priv fn recorder_action(v: u64) -> Action needs { Mac, macui.AppKit } { action_of(prop(v, c"lcAction")) ?? .Fullscreen }
+priv fn record(v: u64, on: bool) needs { Mac, macui.AppKit } {
     set_word(v, c"lcRecording", bit(on))
     redraw(v)
 }
-priv fn assign(v: u64, k: HotkeyBinding) needs { Mac } {
+priv fn assign(v: u64, k: macui.HotkeyBinding) needs { Mac, macui.AppKit } {
     let a = recorder_action(v)
     edit_cfg() { s => a.bind(mut s.hotkeys, k) }
     record(v, false)
@@ -232,53 +194,28 @@ priv fn assign(v: u64, k: HotkeyBinding) needs { Mac } {
 
 @c_fn("lc_recorder_draw")
 pub fn lc_recorder_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let b = bounds(this)
-        let line = std.f64.floor((b.h - 15.0) * 0.5)
-        if prop(this, c"lcRecording") != 0 {
-            pill(b.inset(0.5, 0.5), 6.0, red(0.18), red(1.0), 1.25)
-            draw_text_in(lit(c"Press keys…"), rect(4.0, line, b.w - 8.0, 16.0), attrs_para(font(11.5, MEDIUM), plain_white(), 1, 0))
-            return
-        }
+        let recording = prop(this, c"lcRecording") != 0
         let k = recorder_action(this).key(cfg().hotkeys)
-        if k.key_code < 0 {
-            let r = rect(b.w - 74.0, 1.0, 73.0, b.h - 2.0)
-            pill(r, 6.0, white(1.0, 0.05), white(1.0, 0.10), 0.75)
-            draw_text_in(lit(c"Record"), rect(r.x, line, r.w, 16.0), attrs_para(font(11.5, REGULAR), muted(), 1, 0))
-            return
-        }
-        // One cap per key, from the right.
-        let caps = shortcut_caps(k)
-        let style = attrs(font(11.5, MEDIUM), text_color())
-        let h = 22.0
-        let y = std.f64.floor((b.h - h) * 0.5)
-        let x = b.w
-        for i in 0..caps.len() {
-            let cap = ns(caps[caps.len() - 1 - i])
-            let s = measure(cap, style)
-            let w = std.f64.max(22.0, std.f64.ceil(s.x) + 10.0)
-            x -= w
-            pill(rect(x, y, w, h).inset(0.5, 0.5), 5.0, white(1.0, 0.08), white(1.0, 0.14), 0.75)
-            draw_text(cap, x + std.f64.floor((w - s.x) * 0.5), y + std.f64.floor((h - s.y) * 0.5) + 0.5, style)
-            x -= 4.0
-        }
+        macui.draw_shortcut_caps(mr(b), k, recording)
     }
 }
 @c_fn("lc_recorder_event")
 pub fn lc_recorder_event(this: u64, cmd: u64, event: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let recording = prop(this, c"lcRecording") != 0
         if cmd == sel(c"mouseDown:") {
             if !recording { call1(msg(this, c"window"), c"makeFirstResponder:", this) }
             record(this, !recording)
         } else if cmd == sel(c"rightMouseDown:") {
-            assign(this, HotkeyBinding {})
+            assign(this, macui.HotkeyBinding {})
         } else if !recording {
             call_super1(c"LancetRecorder", this, cmd, event)
         } else if key_code(event) == KEY_ESC {
             record(this, false)
         } else if key_code(event) == KEY_DELETE {
-            assign(this, HotkeyBinding {})
+            assign(this, macui.HotkeyBinding {})
         } else {
             // Carbon numbers the modifiers differently.
             let held = msg(event, c"modifierFlags")
@@ -287,13 +224,13 @@ pub fn lc_recorder_event(this: u64, cmd: u64, event: u64) {
             if held & SHIFT != 0 { mods |= 512 }
             if held & OPTION != 0 { mods |= 2048 }
             if held & CONTROL != 0 { mods |= 4096 }
-            if mods == 0 { Mac.beep() } else { assign(this, HotkeyBinding { key_code: key_code(event).to_i32(), modifiers: mods }) }
+            if mods == 0 { Mac.beep() } else { assign(this, macui.HotkeyBinding { key_code: key_code(event).to_i32(), modifiers: mods }) }
         }
     }
 }
 @c_fn("lc_recorder_leave")
 pub fn lc_recorder_leave(this: u64, cmd: u64) -> bool {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         record(this, false)
         let to: [u64; 2] = [this, Mac.superclass(cls(c"LancetRecorder"))]
         Mac.super_flag(to, cmd)
@@ -311,7 +248,7 @@ priv const PAD: f64 = 30.0
 priv const COLUMN: f64 = 295.0
 priv const RIGHT: f64 = 345.0
 
-priv fn prefs_new() -> u64 needs { Mac } {
+priv fn prefs_new() -> u64 needs { Mac, macui.AppKit } {
     let v = work_area()
     // Titled, closable, content under the title bar.
     let win = window_new(c"NSWindow", rect(v.mid_x() - WIDE * 0.5, v.mid_y() - TALL * 0.5, WIDE, TALL), 32771)
@@ -341,7 +278,7 @@ priv fn prefs_new() -> u64 needs { Mac } {
     p
 }
 
-priv fn open_tab(p: u64, tab: u64) needs { Mac } {
+priv fn open_tab(p: u64, tab: u64) needs { Mac, macui.AppKit } {
     set_word(p, c"lcTab", tab)
     let tabs = prop(p, c"lcTabs")
     for i in 0..count(tabs) {
@@ -357,7 +294,7 @@ priv fn open_tab(p: u64, tab: u64) needs { Mac } {
         _ => advanced(p, host)
     }
 }
-pub fn show_prefs(tab: u64) needs { Mac } {
+pub fn show_prefs(tab: u64) needs { Mac, macui.AppKit } {
     if global(c"lcPrefs") == 0 { set_global(c"lcPrefs", prefs_new()) }
     let p = global(c"lcPrefs")
     open_tab(p, tab)
@@ -365,33 +302,31 @@ pub fn show_prefs(tab: u64) needs { Mac } {
     call1(p, c"showWindow:", 0)
     bring_forward(msg(p, c"window"))
 }
-pub fn prefs_window() -> u64 needs { Mac } { msg(global(c"lcPrefs"), c"window") }
+pub fn prefs_window() -> u64 needs { Mac, macui.AppKit } { msg(global(c"lcPrefs"), c"window") }
 
 // ---- Building blocks of a tab ----
 
-priv fn title(host: u64, text: std.ffi.CStr) needs { Mac } {
+priv fn title(host: u64, text: std.ffi.CStr) needs { Mac, macui.AppKit } {
     let _ = label(host, lit(text), rect(PAD, TALL - 56.0, 200.0, 26.0), font(20.0, SEMIBOLD), text_color())
 }
-priv fn heading(host: u64, text: std.ffi.CStr, x: f64, y: f64, w: f64) needs { Mac } {
+priv fn heading(host: u64, text: std.ffi.CStr, x: f64, y: f64, w: f64) needs { Mac, macui.AppKit } {
     let _ = label(host, lit(text), rect(x, y, w, 16.0), font(12.0, MEDIUM), muted())
 }
-priv fn panel(host: u64, r: Rect) -> u64 needs { Mac } {
-    let v = card_new(r, rgb(0.118, 0.118, 0.133, 1.0), line_color(), 11.0, 0.85)
-    add(host, v)
-    v
+priv fn panel(host: u64, r: Rect) -> u64 needs { macui.AppKit } {
+    macui.panel_card(host, mr(r))
 }
-priv fn divide(card: u64, y: f64) needs { Mac } {
-    let _ = block_view(card, rect(16.0, y, bounds(card).w - 32.0, 1.0), white(1.0, 0.065))
+priv fn divide(card: u64, y: f64) needs { macui.AppKit } {
+    macui.divide(card, y)
 }
-priv fn name(card: u64, text: std.ffi.CStr, x: f64, y: f64, w: f64, h: f64) needs { Mac } {
+priv fn name(card: u64, text: std.ffi.CStr, x: f64, y: f64, w: f64, h: f64) needs { Mac, macui.AppKit } {
     let _ = label(card, lit(text), rect(x, y, w, h), font(12.5, REGULAR), text_color())
 }
-priv fn note(card: u64, text: std.ffi.CStr, r: Rect, size: f64) -> u64 needs { Mac } {
+priv fn note(card: u64, text: std.ffi.CStr, r: Rect, size: f64) -> u64 needs { Mac, macui.AppKit } {
     label(card, lit(text), r, font(size, REGULAR), muted())
 }
 @derive(Copy)
 priv struct Shortcut { pub name: std.ffi.CStr, pub action: Action }
-priv fn shortcut_rows(card: u64, rows: [Shortcut], from: f64, by: f64) needs { Mac } {
+priv fn shortcut_rows(card: u64, rows: [Shortcut], from: f64, by: f64) needs { Mac, macui.AppKit } {
     let w = bounds(card).w
     for i in 0..rows.len() {
         let y = from - i.to_f64() * by
@@ -401,14 +336,14 @@ priv fn shortcut_rows(card: u64, rows: [Shortcut], from: f64, by: f64) needs { M
     }
 }
 /// `20.000 px`, written the way the Mac writes numbers.
-priv fn pixels_text(n: u32) -> str needs { Mac } {
+priv fn pixels_text(n: u32) -> str needs { Mac, macui.AppKit } {
     "${text_of(msg2(cls(c"NSNumberFormatter"), c"localizedStringFromNumber:numberStyle:", boxed_int(n.to_u64()), 1))} px"
 }
 priv fn format_note(png: bool) -> std.ffi.CStr { if png { c"Lossless PNG" } else { c"JPEG photos, PNG UI" } }
 
 // ---- The tabs ----
 
-priv fn general(p: u64, host: u64) needs { Mac } {
+priv fn general(p: u64, host: u64) needs { Mac, macui.AppKit } {
     let s = cfg()
     title(host, c"General")
     heading(host, c"Window background", PAD, TALL - 86.0, 200.0)
@@ -477,7 +412,7 @@ priv fn general(p: u64, host: u64) needs { Mac } {
 
 @derive(Copy)
 priv struct Hint { pub what: std.ffi.CStr, pub keys: std.ffi.CStr }
-priv fn shortcuts(p: u64, host: u64) needs { Mac } {
+priv fn shortcuts(p: u64, host: u64) needs { Mac, macui.AppKit } {
     title(host, c"Hotkeys")
     let how = c"Click any shortcut pill, then press new keys. Right-click or Delete clears. Esc cancels."
     let _ = note(host, how, rect(PAD, TALL - 82.0, PANE - PAD * 2.0, 18.0), 12.0)
@@ -516,7 +451,7 @@ priv fn shortcuts(p: u64, host: u64) needs { Mac } {
     }
 }
 
-priv fn uploading(p: u64, host: u64) needs { Mac } {
+priv fn uploading(p: u64, host: u64) needs { Mac, macui.AppKit } {
     title(host, c"Uploading")
     let w = PANE - PAD * 2.0
     let off = c"Uploads stay off until you add a destination. All captures remain local on your Mac."
@@ -530,7 +465,7 @@ priv fn uploading(p: u64, host: u64) needs { Mac } {
     add(card, f)
 }
 
-priv fn advanced(p: u64, host: u64) needs { Mac } {
+priv fn advanced(p: u64, host: u64) needs { Mac, macui.AppKit } {
     let s = cfg()
     title(host, c"Advanced")
     let w = PANE - PAD * 2.0
@@ -551,7 +486,7 @@ priv fn advanced(p: u64, host: u64) needs { Mac } {
 
 // ---- Changes ----
 
-priv fn changed(p: u64, what: Setting, value: u64) needs { Mac } {
+priv fn changed(p: u64, what: Setting, value: u64) needs { Mac, macui.AppKit } {
     let on = value != 0
     match what {
         .Tab => {
@@ -590,7 +525,7 @@ priv fn changed(p: u64, what: Setting, value: u64) needs { Mac } {
     }
     save_cfg()
 }
-priv fn pick_folder(p: u64) needs { Mac } {
+priv fn pick_folder(p: u64) needs { Mac, macui.AppKit } {
     let panel = msg(cls(c"NSOpenPanel"), c"openPanel")
     call1(panel, c"setCanChooseDirectories:", 1)
     call1(panel, c"setCanChooseFiles:", 0)
@@ -607,7 +542,7 @@ priv fn pick_folder(p: u64) needs { Mac } {
 
 @c_fn("lc_prefs_action")
 pub fn lc_prefs_action(this: u64, cmd: u64, sender: u64) {
-    provide { Mac } {
+    provide { Mac, macui.AppKit } {
         let _ = Mac.autorelease(Mac.retain(sender))
         if cmd == sel(c"maxHeightSliderChanged:") {
             let n = (std.f64.round(num(sender, c"doubleValue") / 1000.0) * 1000.0).to_u32()
@@ -631,7 +566,7 @@ pub fn lc_prefs_action(this: u64, cmd: u64, sender: u64) {
     }
 }
 
-pub fn install_prefs_classes() needs { Mac } {
+pub fn install_prefs_classes() needs { Mac, macui.AppKit } {
     let v = class_begin(c"LancetControl", c"NSControl")
     method(v, c"drawRect:", DRAW, Mac.control_draw_cb().raw())
     method(v, c"mouseDown:", VOID_OBJ, Mac.control_mouse_cb().raw())
