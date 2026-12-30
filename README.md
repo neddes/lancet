@@ -17,6 +17,17 @@ A native macOS menu-bar app and a command line tool in one 1 MB binary (1.3 MB `
 | --- | --- |
 | ![Preferences](docs/screenshots/03-prefs-general.jpg) | ![Hotkeys](docs/screenshots/04-prefs-hotkeys.jpg) |
 
+## Edit annotations on Mac
+
+Click an annotation to select it. Drag the annotation to move it. Use the bottom bar to change its color, size, or style.
+
+- Drag either end of an arrow or line. Hold Shift to snap to 45° angles. Longer arrows get thicker.
+- Drag a corner to resize a spotlight, shape, blur, magnifier, or pasted image.
+- Click a label to edit its text. Press Return to finish.
+- Hold Option when you start drawing to put a new annotation over an existing one.
+
+The blue handles appear only in the editor.
+
 ---
 
 ## Benchmarks
@@ -107,7 +118,7 @@ Coordinates are points from the top left, so half the pixels of a Retina picture
 - `src/imaging.blood` — Pure Blood pixel kernels: smart edge-snapping ruler, auto PNG/JPEG entropy classifier, scroll-stitch overlap matcher, pixelate kernel, and `#RRGGBB` formatter.
 - `src/settings.blood` & `src/document.blood` — `@derive(std.Json)` settings schema (`~/.config/lancet/settings.json`) and `Esc` copy-and-close state machine.
 - `src/request.blood` — Reads a command line into a request and refuses what it can't do.
-- `src/main.blood`, `src/bench.blood`, `src/core_tests.blood` — command line, benchmarks, and 16 Blood unit tests.
+- `src/main.blood`, `src/bench.blood`, `src/core_tests.blood` — command line, benchmarks, and Blood unit tests.
 - `src/mac/` — The Mac app itself, also in Blood. It calls Apple's frameworks (AppKit, ScreenCaptureKit, Vision, Carbon hotkeys) directly, without Objective-C, Swift or C in the repo: `objc.blood` sends the messages and builds the classes, `canvas.blood` & `editor.blood` are the editor, `palette.blood` is ⌘K, `prefs.blood` the settings, `overlay.blood` & `capture.blood` the picker and the capture, `scroll.blood` the stitching, `cli.blood` the commands.
 
 ## Build from Source
@@ -117,7 +128,7 @@ Requires macOS 15+ (Apple Silicon) and the [Blood](https://blood-lang.org/) comp
 ```sh
 git clone https://github.com/neddes/lancet.git
 cd lancet
-./scripts/build.sh            # run 16 tests, check, lint, and build build/Lancet.app
+./scripts/build.sh            # run tests, check, lint, and build build/Lancet.app
 ./scripts/build.sh --run      # build and launch Lancet.app in the menu bar
 ./scripts/build.sh --install  # build and install into /Applications/Lancet.app
 ```

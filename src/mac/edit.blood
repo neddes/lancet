@@ -1,0 +1,128 @@
+namespace lancet
+
+// Handles live in image coordinates. Their size and the mouse tolerance stay fixed on screen.
+@derive(Copy, Eq)
+pub enum Grip { Body, Start, End, Corner(Pt) }
+
+pub fn has_corners(t: ToolKind) -> bool {
+    t == .Rect || t == .Oval || t == .Spotlight || t == .Blur || t == .Magnifier
+}
+pub fn box_corners(r: Rect) -> Vec<Pt> {
+    [pt(r.x, r.y), pt(r.max_x(), r.y), pt(r.max_x(), r.max_y()), pt(r.x, r.max_y())]
+}
+priv fn distance(a: Pt, b: Pt) -> f64 { std.f64.hypot(a.x - b.x, a.y - b.y) }
+
+/// For small marks the hit areas can overlap. Use the nearest handle.
+pub fn grip_at(m: Mark, r: Rect, p: Pt, radius: f64) -> Option<Grip> {
+    if m.kind == .Arrow || m.kind == .Line {
+        let a = distance(m.from, p)
+        let b = distance(m.to, p)
+        if std.f64.min(a, b) > radius { return .None }
+        return if a < b { .Some(.Start) } else { .Some(.End) }
+    }
+    if has_corners(m.kind) {
+        let x = if p.x < r.mid_x() { r.x } else { r.max_x() }
+        let y = if p.y < r.mid_y() { r.y } else { r.max_y() }
+        if distance(pt(x, y), p) <= radius {
+            return .Some(.Corner(pt(r.x + r.max_x() - x, r.y + r.max_y() - y)))
+        }
+    }
+    .None
+}
+
+priv fn near_segment(p: Pt, a: Pt, b: Pt, radius: f64) -> bool {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    if len2 == 0.0 { return distance(p, a) <= radius }
+    let t = std.f64.clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0, 1.0)
+    distance(p, pt(a.x + t * dx, a.y + t * dy)) <= radius
+}
+priv fn near_head(p: Pt, tip: Pt, from: Pt, len: f64, radius: f64) -> bool {
+    let (left, right) = arrow_wings(tip, std.f64.atan2(tip.y - from.y, tip.x - from.x), len)
+    near_segment(p, tip, left, radius) || near_segment(p, tip, right, radius)
+}
+priv fn on_arrow(m: Mark, p: Pt, pad: f64) -> bool {
+    let a = m.from
+    let b = m.to
+    let dist = distance(a, b)
+    if dist < 4.0 { return false }
+    let weight = arrow_weight(m.stroke, dist)
+    let radius = pad + weight * 0.5
+    let len = head_length(weight, dist)
+    if m.style != 1 {
+        return near_segment(p, a, b, radius) || near_head(p, b, a, len, radius)
+            || (m.style == 2 && near_head(p, a, b, len, radius))
+    }
+    // Same cubic as draw_arrow, with a shared control point and a bend capped at 48 pt.
+    let c = arrow_control(a, b, dist)
+    let prev = a
+    for i in 1..25 {
+        let t = i.to_f64() / 24.0
+        let u = 1.0 - t
+        let next = pt(
+            u * u * u * a.x + 3.0 * u * t * c.x + t * t * t * b.x,
+            u * u * u * a.y + 3.0 * u * t * c.y + t * t * t * b.y,
+        )
+        if near_segment(p, prev, next, radius) { return true }
+        prev = next
+    }
+    near_head(p, b, c, len, radius)
+}
+priv fn in_oval(r: Rect, p: Pt) -> bool {
+    r.w > 0.0 && r.h > 0.0 && std.f64.hypot((p.x - r.mid_x()) / r.w, (p.y - r.mid_y()) / r.h) <= 0.5
+}
+pub fn on_mark(m: Mark, r: Rect, p: Pt, pad: f64, interior: bool) -> bool {
+    let radius = pad + m.stroke * 0.5
+    if m.kind == .Arrow { return on_arrow(m, p, pad) }
+    if m.kind == .Line { return near_segment(p, m.from, m.to, radius) }
+    if !m.trail.is_empty() {
+        let wide = if m.kind == .Highlighter { pad + std.f64.max(7.0, m.stroke * 1.9) } else { radius }
+        for i in 1..m.trail.len() {
+            if near_segment(p, m.trail[i - 1], m.trail[i], wide) { return true }
+        }
+        return false
+    }
+    if m.kind == .Measure {
+        return m.across.inset(-pad, -pad).has(p) || m.down.inset(-pad, -pad).has(p)
+    }
+    let outer = r.inset(-radius, -radius)
+    let inner = r.inset(radius, radius)
+    if m.kind == .Oval || m.kind == .Counter || m.kind == .Magnifier || (m.kind == .Spotlight && m.style == 1) {
+        return in_oval(outer, p) && (interior || m.kind == .Counter || !in_oval(inner, p))
+    }
+    outer.has(p) && (interior || m.kind == .Text || !inner.has(p))
+}
+
+/// Shift constrains a new mark and a dragged handle in the same way.
+pub fn constrained(kind: ToolKind, anchor: Pt, p: Pt, shift: bool) -> Pt {
+    if !shift && kind != .Magnifier { return p }
+    let dx = p.x - anchor.x
+    let dy = p.y - anchor.y
+    if kind == .Arrow || kind == .Line {
+        let dist = std.f64.hypot(dx, dy)
+        let step = std.f64.PI * 0.25
+        let snap = std.f64.round(std.f64.atan2(dy, dx) / step) * step
+        return pt(anchor.x + std.f64.cos(snap) * dist, anchor.y + std.f64.sin(snap) * dist)
+    }
+    if has_corners(kind) {
+        let side = std.f64.max(std.f64.abs(dx), std.f64.abs(dy))
+        return pt(anchor.x + (if dx >= 0.0 { side } else { -side }), anchor.y + (if dy >= 0.0 { side } else { -side }))
+    }
+    p
+}
+
+pub fn drag_grip(mut m: Mark, grip: Grip, last: Pt, p: Pt, shift: bool) {
+    match grip {
+        .Body => move_mark(mut m, p.x - last.x, p.y - last.y)
+        .Start => { if distance(p, m.to) >= 4.0 { m.from = constrained(m.kind, m.to, p, shift) } }
+        .End => { if distance(p, m.from) >= 4.0 { m.to = constrained(m.kind, m.from, p, shift) } }
+        .Corner(anchor) => {
+            let end = constrained(m.kind, anchor, p, shift)
+            let least = if m.kind == .Magnifier { 20.0 } else { 8.0 }
+            if std.f64.abs(end.x - anchor.x) < least || std.f64.abs(end.y - anchor.y) < least { return }
+            m.from = anchor
+            m.to = end
+        }
+    }
+}

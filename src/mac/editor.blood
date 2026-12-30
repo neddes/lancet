@@ -295,7 +295,7 @@ priv fn build_settings(e: u64, foot: u64) needs { Mac, macui.AppKit } {
 @derive(Copy)
 priv struct Knobs { pub name: bool = false, pub color: bool = true, pub size: bool = true, pub style: bool = false, pub spot: bool = false, pub numbers: bool = true }
 priv fn knobs(c: Canvas) -> Knobs {
-    match c.tool {
+    match style_tool(c) {
         .Arrow | .Text => Knobs { style: true }
         .Blur => Knobs { name: true, color: false, style: true }
         .Backdrop => Knobs { color: false, size: false, style: true }
@@ -369,7 +369,7 @@ priv fn lay_out_foot(e: u64) needs { Mac, macui.AppKit } {
 }
 /// Rings the colour in hand, or lights the empty ring when a spotlight has no border.
 priv fn mark_swatch(e: u64, c: Canvas) needs { Mac, macui.AppKit } {
-    let bare = c.tool == .Spotlight && !c.edged
+    let bare = style_tool(c) == .Spotlight && !c.edged
     call1(prop(e, c"lcBare"), c"setContentTintColor:", if bare { plain_white() } else { white(1.0, 0.42) })
     let all = prop(e, c"lcSwatches")
     let have = hex_of(c.color)
@@ -413,7 +413,9 @@ pub fn lc_slider_mouse(this: u64, cmd: u64, event: u64) {
             c.stroke = std.f64.round(STROKE_LEAST + x * STROKE_SPAN)
             set_text(prop(e, c"lcStroke"), "${round_i64(c.stroke)} px")
         }
-        light_up(mut c)
+        if cmd == sel(c"mouseDown:") { c.changed = false }
+        apply_style(v, mut c)
+        if cmd == sel(c"mouseUp:") { c.changed = false }
         // To disk once, when the knob is let go.
         leave_tools(c, cmd == sel(c"mouseUp:"))
         keep(v, move c)
@@ -518,15 +520,37 @@ pub fn select_tool(e: u64, t: ToolKind) needs { Mac, macui.AppKit } {
     let v = prop(e, c"lcCanvas")
     commit_text(v)
     let c = canvas(v)
+    c.selected = .None
+    c.grip = .None
+    c.dragging = false
+    c.changed = false
+    c.scene.draft = .None
     c.tool = t
     if t == .Backdrop && c.scene.frame == .None { c.scene.frame = c.framing }
     c.color = if t == .Highlighter { c.marker } else { c.paint }
     if t != .Measure { c.hover = .None }
 
+    keep(v, move c)
+    refresh_tools(e)
+    refresh_numbers(e)
+}
+
+pub fn refresh_tools(e: u64) needs { Mac, macui.AppKit } {
+    if e == 0 { return }
+    let c = canvas(prop(e, c"lcCanvas"))
+    let t = style_tool(c)
+    let slider = prop(e, c"lcSlider")
+    let dim = prop(e, c"lcDim")
+    set_real(slider, c"lcValue", (c.stroke - STROKE_LEAST) / STROKE_SPAN)
+    set_real(dim, c"lcValue", dim_place(c.dim))
+    set_text(prop(e, c"lcStroke"), "${round_i64(c.stroke)} px")
+    set_text(prop(e, c"lcDimText"), "${round_i64(c.dim * 100.0)}%")
+    redraw(slider)
+    redraw(dim)
     let all = prop(e, c"lcButtons")
     for i in 0..count(all) {
         let b = at(all, i)
-        let on = TOOLS[msg(b, c"tag")] == t
+        let on = TOOLS[msg(b, c"tag")] == c.tool
         backdrop(b, if on { rgb(1.0, 0.35, 0.28, 0.20) } else { clear() })
         border(b, if on { 1.0 } else { 0.0 }, rgb(1.0, 0.41, 0.34, 0.38))
         call1(b, c"setContentTintColor:", if on { rgb(1.0, 0.45, 0.40, 1.0) } else { white(0.84, 1.0) })
@@ -547,9 +571,7 @@ pub fn select_tool(e: u64, t: ToolKind) needs { Mac, macui.AppKit } {
         _ => {}
     }
     mark_swatch(e, c)
-    keep(v, move c)
     lay_out_foot(e)
-    refresh_numbers(e)
 }
 
 // ---- Resizing the picture ----
@@ -658,9 +680,9 @@ pub fn lc_editor_action(this: u64, cmd: u64, sender: u64) {
         else if cmd == sel(c"actPickSwatch:") {
             let c = canvas(v)
             c.color = parse_hex(SWATCHES[msg(sender, c"tag")], ACCENT)
-            if c.tool == .Highlighter { c.marker = c.color } else { c.paint = c.color }
+            if style_tool(c) == .Highlighter { c.marker = c.color } else { c.paint = c.color }
             // For a spotlight this is the border: picking a colour turns it on.
-            if c.tool == .Spotlight { c.edged = true }
+            if style_tool(c) == .Spotlight { c.edged = true }
             show_paint(this, move c)
         }
         else if cmd == sel(c"actNoBorder:") {
@@ -692,7 +714,8 @@ pub fn lc_editor_action(this: u64, cmd: u64, sender: u64) {
     }
 }
 priv fn show_paint(e: u64, move c: Canvas) needs { Mac, macui.AppKit } {
-    light_up(mut c)
+    apply_style(prop(e, c"lcCanvas"), mut c)
+    c.changed = false
     mark_swatch(e, c)
     leave_tools(c, true)
     keep(prop(e, c"lcCanvas"), move c)
@@ -701,7 +724,7 @@ priv fn show_paint(e: u64, move c: Canvas) needs { Mac, macui.AppKit } {
 priv fn pick_style(e: u64, i: u64) needs { Mac, macui.AppKit } {
     let v = prop(e, c"lcCanvas")
     let c = canvas(v)
-    match c.tool {
+    match style_tool(c) {
         .Arrow => c.arrow = i
         .Text => c.badge = i == 0
         .Blur => c.blur = i
@@ -712,7 +735,8 @@ priv fn pick_style(e: u64, i: u64) needs { Mac, macui.AppKit } {
         .Spotlight => c.spot = i
         _ => {}
     }
-    light_up(mut c)
+    apply_style(v, mut c)
+    c.changed = false
     leave_tools(c, true)
     keep(v, move c)
     refresh_numbers(e)

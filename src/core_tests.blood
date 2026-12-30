@@ -58,14 +58,76 @@ test "how the tools were left is remembered, and an older settings file still re
 }
 
 test "an arrow gets thicker the longer it is, within bounds" {
-    assert(std.f64.abs(arrow_weight(4.0, 150.0) - 4.0) < 0.001)
+    assert(std.f64.abs(arrow_weight(4.0, 150.0) - 6.8) < 0.001)
     let last = 0.0
     for d in [10.0f64, 100.0, 200.0, 400.0, 800.0] {
         let w = arrow_weight(4.0, d)
         assert(w > last)
         last = w
     }
-    assert(arrow_weight(4.0, 1.0) == 3.0 && arrow_weight(4.0, 9000.0) == 8.8)
+    assert(arrow_weight(4.0, 1.0) == 4.6 && arrow_weight(4.0, 9000.0) == 12.8)
+    assert(arrow_weight(2.0, 220.0) > 3.8)
+    assert(arrow_weight(2.0, 400.0) > 4.6)
+}
+
+test "an arrow can move by either end or by its shaft" {
+    let m = Mark { kind: .Arrow, from: pt(10.0, 20.0), to: pt(100.0, 110.0) }
+    assert(grip_at(m, Rect {}, pt(15.0, 16.0), 9.0) == .Some(.Start))
+    assert(grip_at(m, Rect {}, pt(98.0, 110.0), 9.0) == .Some(.End))
+    assert(grip_at(m, Rect {}, pt(55.0, 65.0), 9.0) is .None)
+    assert(on_mark(m, Rect {}, pt(55.0, 65.0), 5.0, true))
+    assert(!on_mark(m, Rect {}, pt(20.0, 95.0), 5.0, true))
+    drag_grip(mut m, .Start, Pt {}, pt(5.0, 30.0), false)
+    assert(m.from == pt(5.0, 30.0) && m.to == pt(100.0, 110.0))
+    drag_grip(mut m, .End, Pt {}, pt(85.0, 30.0), false)
+    assert(m.from == pt(5.0, 30.0) && m.to == pt(85.0, 30.0))
+    drag_grip(mut m, .End, Pt {}, pt(5.0, 30.0), false)
+    assert(m.to == pt(85.0, 30.0))
+    drag_grip(mut m, .Body, pt(45.0, 30.0), pt(50.0, 40.0), false)
+    assert(m.from == pt(10.0, 40.0) && m.to == pt(90.0, 40.0))
+    drag_grip(mut m, .End, Pt {}, pt(122.0, 43.0), true)
+    assert(m.to.y == m.from.y)
+}
+
+test "the curved shaft and both arrowheads can be selected" {
+    let m = Mark { kind: .Arrow, from: pt(0.0, 0.0), to: pt(200.0, 0.0), style: 1 }
+    assert(on_mark(m, Rect {}, pt(100.0, 36.0), 3.0, true))
+    assert(!on_mark(m, Rect {}, pt(100.0, 0.0), 3.0, true))
+    m.style = 2
+    assert(on_mark(m, Rect {}, pt(20.0, 12.0), 2.0, true))
+    assert(on_mark(m, Rect {}, pt(180.0, -12.0), 2.0, true))
+    m.style = 0
+    assert(!on_mark(m, Rect {}, pt(20.0, 12.0), 2.0, true))
+}
+
+test "all four handles keep the opposite corner fixed, even across a flip" {
+    let r = rect(10.0, 20.0, 80.0, 40.0)
+    let m = Mark { kind: .Spotlight, from: pt(90.0, 20.0), to: pt(10.0, 60.0) }
+    for p in box_corners(r) {
+        let g = grip_at(m, r, p, 9.0) ?? .Body
+        let fixed = pt(100.0 - p.x, 80.0 - p.y)
+        assert(g == .Corner(fixed))
+        drag_grip(mut m, g, p, pt(120.0, 100.0), false)
+        assert(m.from == fixed && m.to == pt(120.0, 100.0))
+    }
+    drag_grip(mut m, .Corner(pt(10.0, 20.0)), Pt {}, pt(25.0, 65.0), true)
+    assert(m.to == pt(55.0, 65.0))
+    assert(!on_mark(m, r, pt(50.0, 40.0), 5.0, false))
+    assert(on_mark(m, r, pt(50.0, 40.0), 5.0, true))
+}
+
+test "selecting a mark loads its own controls" {
+    let c = Canvas { scene: Scene { marks: [
+        Mark { kind: .Text, text: "Check", filled: false, stroke: 3.0, color: MARKER },
+        Mark { kind: .Spotlight, style: 1, dim: 0.8, edged: true },
+        Mark { kind: .Arrow, style: 2, stroke: 7.0 },
+    ] } }
+    select_mark(mut c, 0)
+    assert(c.tool == .Select && style_tool(c) == .Text && !c.badge && c.color == MARKER && c.stroke == 3.0)
+    select_mark(mut c, 1)
+    assert(style_tool(c) == .Spotlight && c.spot == 1 && c.edged && c.dim == 0.8)
+    select_mark(mut c, 2)
+    assert(style_tool(c) == .Arrow && c.arrow == 2 && c.stroke == 7.0)
 }
 
 test "smart pixel measurement snaps to contrasting borders" {

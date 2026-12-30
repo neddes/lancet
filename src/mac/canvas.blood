@@ -32,6 +32,9 @@ pub struct Canvas {
     pub selected: Option<u64> = .None
     pub counter: i64 = 1
     pub dragging: bool = false
+    pub grip: Option<Grip> = .None
+    /// Record one undo step on the first change of a drag or a slider gesture.
+    pub changed: bool = false
     /// Where the current drag was last, in image points.
     pub last: Pt = Pt {}
     pub crop: Option<Rect> = .None
@@ -61,6 +64,7 @@ priv fn remember(v: u64, marks: Vec<Mark>) needs { Mac, macui.AppKit } {
     }
 }
 priv fn step(v: u64, back: bool) needs { Mac, macui.AppKit } {
+    commit_text(v)
     let c = canvas(v)
     let now = c.scene.marks.clone()
     let found = std.hot.with_box_mut<History, Option<Vec<Mark>>>(prop(v, c"lcHistory")) { h =>
@@ -77,7 +81,11 @@ priv fn step(v: u64, back: bool) needs { Mac, macui.AppKit } {
     let .Some(marks) = found else { return }
     c.scene.marks = marks.clone()
     c.selected = .None
+    c.dragging = false
+    c.grip = .None
+    c.scene.draft = .None
     keep(v, move c)
+    refresh_tools(prop(v, c"lcEditor"))
 }
 pub fn undo(v: u64) needs { Mac, macui.AppKit } { step(v, true) }
 pub fn redo(v: u64) needs { Mac, macui.AppKit } { step(v, false) }
@@ -109,8 +117,11 @@ pub fn replace_image(v: u64, image: u64) needs { Mac, macui.AppKit } {
     set_prop(v, c"lcImage", c.scene.image)
     set_prop(v, c"lcPixels", c.scene.rgba)
     c.scene.marks = []
+    c.selected = .None
     c.scene.frame = .None
+    forget(v)
     keep(v, move c)
+    refresh_tools(prop(v, c"lcEditor"))
 }
 priv fn forget(v: u64) needs { Mac, macui.AppKit } {
     let _ = std.hot.with_box_mut<History, bool>(prop(v, c"lcHistory")) { h =>
@@ -154,20 +165,75 @@ pub fn leave_tools(c: Canvas, store: bool) needs { Mac, macui.AppKit } {
     edit_cfg() { s => s.tools = t.clone() }
     if store { store_cfg() }
 }
-/// Gives the spotlight that was just drawn the settings as they are now: you see what they do.
-pub fn light_up(mut c: Canvas) {
-    if c.tool != .Spotlight { return }
+/// The footer edits the selection even when the pointer tool is active.
+pub fn style_tool(c: Canvas) -> ToolKind {
+    if c.selected is .Some(i) {
+        if i < c.scene.marks.len() {
+            let m = c.scene.marks[i]
+            return if m.image == 0 { m.kind } else { .Select }
+        }
+    }
+    c.tool
+}
+
+pub fn select_mark(mut c: Canvas, i: u64) {
+    let m = c.scene.marks[i]
+    c.selected = .Some(i)
+    if c.tool != m.kind || m.image != 0 || m.kind == .Measure {
+        c.tool = .Select
+        c.hover = .None
+    }
+    if m.image != 0 { return }
+    c.color = m.color
+    c.stroke = m.stroke
+    match m.kind {
+        .Arrow => c.arrow = m.style
+        .Text => c.badge = m.filled
+        .Blur => c.blur = m.style
+        .Spotlight => {
+            c.spot = m.style
+            c.dim = m.dim
+            c.edged = m.edged
+        }
+        _ => {}
+    }
+}
+
+pub fn apply_style(v: u64, mut c: Canvas) needs { Mac, macui.AppKit } {
     let .Some(i) = c.selected else { return }
-    if i >= c.scene.marks.len() || c.scene.marks[i].kind != .Spotlight { return }
-    c.scene.marks[i].style = c.spot
-    c.scene.marks[i].dim = c.dim
-    c.scene.marks[i].edged = c.edged
-    c.scene.marks[i].color = c.color
-    c.scene.marks[i].stroke = c.stroke
+    if i >= c.scene.marks.len() || c.scene.marks[i].image != 0 { return }
+    let m = c.scene.marks[i].clone()
+    m.color = c.color
+    m.stroke = c.stroke
+    match m.kind {
+        .Arrow => m.style = c.arrow
+        .Text => m.filled = c.badge
+        .Blur => m.style = c.blur
+        .Spotlight => {
+            m.style = c.spot
+            m.dim = c.dim
+            m.edged = c.edged
+        }
+        _ => {}
+    }
+    let old = c.scene.marks[i]
+    if old.color == m.color && old.stroke == m.stroke && old.style == m.style &&
+        old.filled == m.filled && old.dim == m.dim && old.edged == m.edged { return }
+    if !c.changed { remember(v, c.scene.marks) }
+    c.changed = true
+    c.scene.marks[i] = move m
+    // All focus areas share a single background.
+    if c.scene.marks[i].kind == .Spotlight { set_dimming(mut c.scene, c.dim) }
+}
+priv fn set_dimming(mut scene: Scene, dim: f64) {
+    for j in 0..scene.marks.len() {
+        if scene.marks[j].kind == .Spotlight { scene.marks[j].dim = dim }
+    }
 }
 /// Places a picture in the middle as a new, selected mark.
 pub fn add_overlay(v: u64, img: u64) needs { Mac, macui.AppKit } {
     if img == 0 || v == 0 { return }
+    select_tool(prop(v, c"lcEditor"), .Select)
     let c = canvas(v)
     remember(v, c.scene.marks)
     // Marks only hold the number; the view keeps the pictures alive, undone ones included.
@@ -181,7 +247,6 @@ pub fn add_overlay(v: u64, img: u64) needs { Mac, macui.AppKit } {
     c.scene.marks.push(Mark { kind: .Rect, from, to: pt(from.x + w, from.y + h), image: img })
     c.selected = .Some(c.scene.marks.len() - 1)
     keep(v, move c)
-    select_tool(prop(v, c"lcEditor"), .Select)
 }
 pub fn paste_overlay(v: u64) -> bool needs { Mac, macui.AppKit } {
     let img = image_on_clipboard()
@@ -310,9 +375,43 @@ priv fn scroller(r: Rect) needs { Mac, macui.AppKit } {
     fill_round(r.inset(-0.75, -0.75), 3.25, white(0.0, 0.45))
     fill_round(r, 2.5, white(1.0, 0.62))
 }
-/// What only the editor shows: live ruler and crop.
+priv fn draw_grip(p: Pt, unit: f64, blue: u64) needs { Mac, macui.AppKit } {
+    let r = rect(p.x - 5.0 * unit, p.y - 5.0 * unit, 10.0 * unit, 10.0 * unit)
+    save_state()
+    shadow(0.32, 2.0 * unit, -unit)
+    fill_oval(r, plain_white())
+    restore_state()
+    fill_oval(r.inset(1.75 * unit, 1.75 * unit), blue)
+}
+/// Selection feedback belongs to the canvas only. It never enters render_scene.
+priv fn draw_selection(m: Mark, unit: f64) needs { Mac, macui.AppKit } {
+    let blue = rgb(0.05, 0.46, 1.0, 1.0)
+    if m.kind == .Arrow || m.kind == .Line {
+        draw_grip(m.from, unit, blue)
+        draw_grip(m.to, unit, blue)
+        return
+    }
+    let r = mark_box(m)
+    if !has_corners(m.kind) { r = r.inset(-3.0 * unit, -3.0 * unit) }
+    let outline = rect_path(r)
+    stroke_with(white(1.0, 0.8))
+    width(outline, 2.0 * unit)
+    stroke(outline)
+    stroke_with(blue)
+    width(outline, unit)
+    stroke(outline)
+    if has_corners(m.kind) {
+        for p in box_corners(r) { draw_grip(p, unit, blue) }
+    }
+}
+
 priv fn draw_handles(c: Canvas) needs { Mac, macui.AppKit } {
     let thin = std.f64.max(0.25, c.zoom)
+    if c.selected is .Some(i) {
+        if i < c.scene.marks.len() && c.scene.hidden is .None {
+            draw_selection(c.scene.marks[i], 1.0 / c.zoom)
+        }
+    }
     if c.tool == .Measure {
         if c.hover is .Some((across, down)) { draw_ruler(across, down, c.color.fade(0.9)) }
     }
@@ -417,9 +516,10 @@ pub fn commit_text(v: u64) needs { Mac, macui.AppKit } {
     let over = c.scene.hidden
     c.scene.hidden = .None
     if over is .Some(i) {
-        if i < c.scene.marks.len() {
+        if i < c.scene.marks.len() && c.scene.marks[i].text != text {
             remember(v, c.scene.marks)
             if text.is_empty() {
+                c.selected = .None
                 drop_mark(mut c.scene, i)
             } else {
                 c.scene.marks[i].text = text
@@ -433,6 +533,7 @@ pub fn commit_text(v: u64) needs { Mac, macui.AppKit } {
         c.selected = .Some(c.scene.marks.len() - 1)
     }
     keep(v, move c)
+    refresh_tools(prop(v, c"lcEditor"))
     call1(msg(v, c"window"), c"makeFirstResponder:", v)
 }
 @c_fn("lc_canvas_command")
@@ -462,7 +563,6 @@ priv fn apply_crop(v: u64) needs { Mac, macui.AppKit } {
     }
     let pad = scene_pad(c.scene)
     replace_image(v, resample(render_canvas(v), r.offset(pad, pad), pt(r.w, r.h), c.scene.scale, false))
-    forget(v)
     cancel_crop(v)
 }
 
@@ -491,47 +591,60 @@ pub fn lc_canvas_mouse(this: u64, cmd: u64, event: u64) {
     }
 }
 
+/// Match the paint order: ordinary marks over spotlights over blurs.
+/// With a drawing tool, keep the inside of other shapes free for new marks.
+priv fn hit(c: Canvas, p: Pt, include_interiors: bool) -> Option<(u64, Grip)> needs { Mac, macui.AppKit } {
+    let radius = 9.0 / c.zoom
+    if c.selected is .Some(i) {
+        let m = c.scene.marks[i]
+        if grip_at(m, mark_box(m), p, radius) is .Some(g) { return .Some((i, g)) }
+    }
+    let found: Option<(u64, Grip)> = .None
+    let best: u64 = 0
+    for i in 0..c.scene.marks.len() {
+        let m = c.scene.marks[i]
+        let layer: u64 = if m.kind == .Blur { 1 } else if m.kind == .Spotlight { 2 } else { 3 }
+        if layer < best { continue }
+        let r = mark_box(m)
+        let interior = include_interiors || c.tool == m.kind
+        if grip_at(m, r, p, radius) is .Some(g) {
+            found = .Some((i, g))
+        } else if on_mark(m, r, p, 5.0 / c.zoom, interior) {
+            found = .Some((i, .Body))
+        } else { continue }
+        best = layer
+    }
+    found
+}
+
 priv fn press(v: u64, event: u64) needs { Mac, macui.AppKit } {
     let c = canvas(v)
     let p = to_image(v, c, event_point(v, event))
+    c.grip = .None
+    c.changed = false
+    // Option always starts a new mark, even directly over another one.
+    if c.tool != .Crop &&
+        (c.tool == .Select || msg(event, c"modifierFlags") & OPTION == 0) {
+        if hit(c, p, c.tool == .Select || c.tool == .Backdrop) is .Some((i, g)) {
+            select_mark(mut c, i)
+            c.grip = .Some(g)
+            c.dragging = true
+            c.last = p
+            keep(v, move c)
+            refresh_tools(prop(v, c"lcEditor"))
+            return
+        }
+    }
+    c.selected = .None
     let fresh = Mark { kind: c.tool, from: p, to: p, color: c.color, stroke: c.stroke, filled: false }
     match c.tool {
-        .Select => {
-            c.selected = .None
-            for i in 0..c.scene.marks.len() {
-                if mark_box(c.scene.marks[i]).inset(-6.0, -6.0).has(p) { c.selected = .Some(i) }
-            }
-            if c.selected is .Some(i) {
-                if msg(event, c"clickCount") == 2 && c.scene.marks[i].kind == .Text {
-                    let at = c.scene.marks[i].from
-                    let over = c.selected
-                    keep(v, move c)
-                    type_at(v, at, over)
-                    return
-                }
-                remember(v, c.scene.marks)
-                c.dragging = true
-                c.last = p
-            } else if scroll_by(v, mut c, 0.0, 0.0) {
-                // Nothing to move but the picture itself.
+        .Select | .Backdrop => {
+            if scroll_by(v, mut c, 0.0, 0.0) {
                 c.grab = .Some(event_point(v, event))
                 call(msg(cls(c"NSCursor"), c"closedHandCursor"), c"set")
             }
         }
         .Text => {
-            let hit: Option<u64> = .None
-            for i in 0..c.scene.marks.len() {
-                if c.scene.marks[i].kind == .Text && mark_box(c.scene.marks[i]).inset(-4.0, -4.0).has(p) {
-                    hit = .Some(i)
-                }
-            }
-            c.selected = .None
-            if hit is .Some(i) {
-                let at = c.scene.marks[i].from
-                keep(v, move c)
-                type_at(v, at, .Some(i))
-                return
-            }
             let line_h = measure(lit(c"Ag"), attrs(mark_font(c.stroke), 0)).y
             let start = pt(p.x, p.y - line_h * 0.5)
             keep(v, move c)
@@ -569,7 +682,9 @@ priv fn press(v: u64, event: u64) needs { Mac, macui.AppKit } {
             c.scene.draft = .Some(fresh)
         }
     }
+    let pointer = c.tool == .Select
     keep(v, move c)
+    if pointer { refresh_tools(prop(v, c"lcEditor")) }
 }
 
 priv fn drag(v: u64, event: u64) needs { Mac, macui.AppKit } {
@@ -588,8 +703,15 @@ priv fn drag(v: u64, event: u64) needs { Mac, macui.AppKit } {
         v, mut c, mouse.x - std.f64.clamp(mouse.x, 0.0, b.w), std.f64.clamp(mouse.y, 0.0, b.h) - mouse.y,
     )
     let p = to_image(v, c, mouse)
-    if c.tool == .Select {
-        if c.selected is .Some(i) { move_mark(mut c.scene.marks[i], p.x - c.last.x, p.y - c.last.y) }
+    let shift = msg(event, c"modifierFlags") & SHIFT != 0
+    if c.grip is .Some(g) {
+        let .Some(i) = c.selected else { return }
+        if !c.changed {
+            if std.f64.hypot(p.x - c.last.x, p.y - c.last.y) * c.zoom < 2.0 { return }
+            remember(v, c.scene.marks)
+            c.changed = true
+        }
+        drag_grip(mut c.scene.marks[i], g, c.last, p, shift)
         c.last = p
     } else if c.tool == .Crop {
         c.crop = .Some(rect(
@@ -601,22 +723,7 @@ priv fn drag(v: u64, event: u64) needs { Mac, macui.AppKit } {
         if d.kind == .Pen || d.kind == .Highlighter {
             d.trail.push(p)
         } else {
-            let square = d.kind == .Rect || d.kind == .Oval || d.kind == .Magnifier || d.kind == .Spotlight
-            let linear = d.kind == .Arrow || d.kind == .Line
-            if msg(event, c"modifierFlags") & SHIFT != 0 {
-                let dx = p.x - d.from.x
-                let dy = p.y - d.from.y
-                if square {
-                    let m = std.f64.max(std.f64.abs(dx), std.f64.abs(dy))
-                    p = pt(d.from.x + (if dx >= 0.0 { m } else { -m }), d.from.y + (if dy >= 0.0 { m } else { -m }))
-                } else if linear {
-                    let dist = std.f64.hypot(dx, dy)
-                    let step = std.f64.PI * 0.25
-                    let snap = std.f64.round(std.f64.atan2(dy, dx) / step) * step
-                    p = pt(d.from.x + std.f64.cos(snap) * dist, d.from.y + std.f64.sin(snap) * dist)
-                }
-            }
-            d.to = p
+            d.to = constrained(d.kind, d.from, p, shift)
         }
         c.scene.draft = .Some(d)
     }
@@ -633,16 +740,40 @@ priv fn let_go(v: u64) needs { Mac, macui.AppKit } {
     }
     if !c.dragging { return }
     c.dragging = false
+    if c.grip is .Some(_) {
+        c.grip = .None
+        if !c.changed && c.selected is .Some(i) {
+            if c.scene.marks[i].kind == .Text {
+                let at = c.scene.marks[i].from
+                keep(v, move c)
+                type_at(v, at, .Some(i))
+                return
+            }
+        }
+        c.changed = false
+    }
     if c.scene.draft is .Some(d) {
         let drawn = if d.kind == .Pen || d.kind == .Highlighter {
             d.trail.len() >= 2
+        } else if d.kind == .Magnifier {
+            std.f64.abs(d.to.x - d.from.x) >= 20.0
         } else {
             std.f64.hypot(d.to.x - d.from.x, d.to.y - d.from.y) >= 4.0
         }
         if drawn {
             remember(v, c.scene.marks)
+            if d.kind == .Spotlight { set_dimming(mut c.scene, d.dim) }
             c.scene.marks.push(d.clone())
             c.selected = .Some(c.scene.marks.len() - 1)
+        } else if d.from == d.to && d.trail.is_empty() {
+            // A click inside a focus area selects it. A drag there draws a new mark.
+            if hit(c, d.from, true) is .Some((i, _)) {
+                select_mark(mut c, i)
+                c.scene.draft = .None
+                keep(v, move c)
+                refresh_tools(prop(v, c"lcEditor"))
+                return
+            }
         }
     }
     c.scene.draft = .None
@@ -699,7 +830,10 @@ pub fn lc_canvas_key(this: u64, cmd: u64, event: u64) {
                 }
             }
             c.selected = .None
+            c.grip = .None
+            c.dragging = false
             keep(this, move c)
+            refresh_tools(editor)
         } else if mods & CMD != 0 {
             if key == "k" { open_palette(editor) }
             else if key == "z" { step(this, mods & SHIFT == 0) }

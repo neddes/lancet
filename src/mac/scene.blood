@@ -93,12 +93,17 @@ pub fn mark_box(m: Mark) -> Rect needs { Mac, macui.AppKit } {
         return rect(m.from.x - x, m.from.y - y, s.x + x * 2.0, s.y + y * 2.0)
     }
     if m.kind == .Measure { return m.across.union(m.down) }
-    rect(
+    let r = rect(
         std.f64.min(m.from.x, m.to.x),
         std.f64.min(m.from.y, m.to.y),
         std.f64.max(std.f64.abs(m.to.x - m.from.x), 8.0),
         std.f64.max(std.f64.abs(m.to.y - m.from.y), 8.0),
     )
+    if m.kind == .Magnifier {
+        let d = std.f64.min(r.w, r.h)
+        return rect(r.mid_x() - d * 0.5, r.mid_y() - d * 0.5, d, d)
+    }
+    r
 }
 
 pub fn move_mark(mut m: Mark, dx: f64, dy: f64) {
@@ -111,21 +116,32 @@ pub fn move_mark(mut m: Mark, dx: f64, dy: f64) {
 
 // ---- Drawing marks ----
 
-/// Adds an open chevron to the shaft: drawn as one line, the head throws no shadow on it.
-priv fn arrow_head(p: u64, tip: Pt, angle: f64, len: f64) needs { Mac, macui.AppKit } {
+pub fn arrow_control(a: Pt, b: Pt, dist: f64) -> Pt {
+    let bend = std.f64.min(48.0 / dist, 0.24)
+    pt((a.x + b.x) * 0.5 - (b.y - a.y) * bend, (a.y + b.y) * 0.5 + (b.x - a.x) * bend)
+}
+pub fn head_length(heavy: f64, dist: f64) -> f64 {
+    std.f64.min(dist * 0.45, std.f64.max(12.0, heavy * 3.2))
+}
+pub fn arrow_wings(tip: Pt, angle: f64, len: f64) -> (Pt, Pt) {
     let spread = 0.56
-    let lx = tip.x - std.f64.cos(angle - spread) * len
-    let ly = tip.y - std.f64.sin(angle - spread) * len
-    let rx = tip.x - std.f64.cos(angle + spread) * len
-    let ry = tip.y - std.f64.sin(angle + spread) * len
-    move_to(p, lx, ly)
-    line_to(p, tip.x, tip.y)
-    line_to(p, rx, ry)
+    (
+        pt(tip.x - std.f64.cos(angle - spread) * len, tip.y - std.f64.sin(angle - spread) * len),
+        pt(tip.x - std.f64.cos(angle + spread) * len, tip.y - std.f64.sin(angle + spread) * len),
+    )
 }
 
-/// A longer arrow is a thicker one: as set at 150 points long, a third more at 400, double at 1000.
+/// Adds an open chevron to the shaft: drawn as one line, the head throws no shadow on it.
+priv fn arrow_head(p: u64, tip: Pt, angle: f64, len: f64) needs { Mac, macui.AppKit } {
+    let (left, right) = arrow_wings(tip, angle, len)
+    move_to(p, left.x, left.y)
+    line_to(p, tip.x, tip.y)
+    line_to(p, right.x, right.y)
+}
+
+/// Scale only arrows. A 2 pt stroke reaches 3.4 pt at 150 pt and 4.7 pt at 400 pt.
 pub fn arrow_weight(stroke: f64, dist: f64) -> f64 {
-    stroke * std.f64.clamp(0.4 + 0.6 * std.f64.sqrt(dist / 150.0), 0.75, 2.2)
+    stroke * std.f64.clamp(0.7 + std.f64.sqrt(dist / 150.0), 1.15, 3.2)
 }
 priv fn draw_arrow(m: Mark) needs { Mac, macui.AppKit } {
     let dx = m.to.x - m.from.x
@@ -133,7 +149,7 @@ priv fn draw_arrow(m: Mark) needs { Mac, macui.AppKit } {
     let dist = std.f64.hypot(dx, dy)
     if dist < 4.0 { return }
     let heavy = arrow_weight(m.stroke, dist)
-    let len = std.f64.min(dist * 0.45, std.f64.max(12.0, heavy * 3.2))
+    let len = head_length(heavy, dist)
     save_state()
     shadow(0.20, 4.0, -1.5)
     let color = ink(m.color)
@@ -143,11 +159,7 @@ priv fn draw_arrow(m: Mark) needs { Mac, macui.AppKit } {
     round_caps(shaft)
     round_joins(shaft)
     if m.style == 1 {
-        let bend = std.f64.min(48.0, dist * 0.24)
-        let ctrl = pt(
-            (m.from.x + m.to.x) * 0.5 - dy / dist * bend,
-            (m.from.y + m.to.y) * 0.5 + dx / dist * bend,
-        )
+        let ctrl = arrow_control(m.from, m.to, dist)
         let a = std.f64.atan2(m.to.y - ctrl.y, m.to.x - ctrl.x)
         move_to(shaft, m.from.x, m.from.y)
         curve_to(shaft, m.to, ctrl, ctrl)
@@ -293,11 +305,10 @@ priv fn softened(patch: u64, radius: f64) -> u64 needs { Mac, macui.AppKit } {
 }
 
 priv fn draw_magnifier(s: Scene, m: Mark) needs { Mac, macui.AppKit } {
-    let r = mark_box(m)
-    let d = std.f64.min(r.w, r.h)
+    let circle = mark_box(m)
+    let d = circle.w
     if d < 20.0 { return }
-    let c = pt(r.mid_x(), r.mid_y())
-    let circle = rect(c.x - d * 0.5, c.y - d * 0.5, d, d)
+    let c = pt(circle.mid_x(), circle.mid_y())
     let zoom = std.f64.max(1.8, 1.5 + m.stroke * 0.18)
     let from = rect(c.x - d * 0.5 / zoom, c.y - d * 0.5 / zoom, d / zoom, d / zoom)
     save_state()
