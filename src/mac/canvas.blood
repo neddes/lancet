@@ -13,7 +13,10 @@ pub struct Canvas {
     /// Where the mouse holds the picture while it is dragged around, in view points.
     pub grab: Option<Pt> = .None
     pub tool: ToolKind = .Select
+    /// The colour of the tool in hand: `paint`, or `marker` for the highlighter.
     pub color: Rgba = ACCENT
+    pub paint: Rgba = ACCENT
+    pub marker: Rgba = MARKER
     pub stroke: f64 = 4.0
     pub badge: bool = true
     /// 0 straight, 1 curved, 2 double.
@@ -24,6 +27,8 @@ pub struct Canvas {
     pub spot: u64 = 0
     pub dim: f64 = SPOT_DIM
     pub edged: bool = false
+    /// What the backdrop tool puts around the picture.
+    pub framing: Frame = .Wallpaper
     pub selected: Option<u64> = .None
     pub counter: i64 = 1
     pub dragging: bool = false
@@ -81,6 +86,7 @@ pub fn canvas_new(image: u64, scale: f64) -> u64 needs { Mac, macui.AppKit } {
     let v = view_new(c"LancetCanvas", rect(0.0, 0.0, 800.0, 600.0))
     call1(v, c"setClipsToBounds:", 1)
     let c = Canvas { scene: Scene { scale: std.f64.max(1.0, scale) } }
+    take_tools(mut c, cfg().tools)
     set_scene_image(mut c.scene, image)
     set_prop(v, c"lcImage", c.scene.image)
     set_prop(v, c"lcPixels", c.scene.rgba)
@@ -123,6 +129,30 @@ priv fn drop_mark(mut s: Scene, i: u64) {
 pub fn render_canvas(v: u64) -> u64 needs { Mac, macui.AppKit } {
     commit_text(v)
     render_scene(canvas(v).scene)
+}
+/// Sets the tools as they were left.
+priv fn take_tools(mut c: Canvas, t: ToolSettings) {
+    c.paint = parse_hex(t.color, ACCENT)
+    c.marker = parse_hex(t.marker, MARKER)
+    c.color = c.paint
+    c.stroke = t.stroke
+    c.badge = t.badge
+    c.arrow = t.arrow
+    c.blur = t.blur
+    c.spot = t.spot
+    c.dim = t.dim
+    c.edged = t.border
+    c.framing = if t.backdrop == "gradient" { .Gradient } else { .Wallpaper }
+}
+/// Remembers how the tools are set for the next screenshot, and on disk with `store`.
+pub fn leave_tools(c: Canvas, store: bool) needs { Mac, macui.AppKit } {
+    let t = ToolSettings {
+        color: hex_of(c.paint), marker: hex_of(c.marker), stroke: c.stroke, badge: c.badge,
+        arrow: c.arrow, blur: c.blur, spot: c.spot, dim: c.dim, border: c.edged,
+        backdrop: if c.framing == .Gradient { "gradient" } else { "wallpaper" },
+    }
+    edit_cfg() { s => s.tools = t.clone() }
+    if store { store_cfg() }
 }
 /// Gives the spotlight that was just drawn the settings as they are now: you see what they do.
 pub fn light_up(mut c: Canvas) {
@@ -280,20 +310,11 @@ priv fn scroller(r: Rect) needs { Mac, macui.AppKit } {
     fill_round(r.inset(-0.75, -0.75), 3.25, white(0.0, 0.45))
     fill_round(r, 2.5, white(1.0, 0.62))
 }
-/// What only the editor shows: live ruler, selection and crop.
+/// What only the editor shows: live ruler and crop.
 priv fn draw_handles(c: Canvas) needs { Mac, macui.AppKit } {
     let thin = std.f64.max(0.25, c.zoom)
     if c.tool == .Measure {
         if c.hover is .Some((across, down)) { draw_ruler(across, down, c.color.fade(0.9)) }
-    }
-    if c.selected is .Some(i) {
-        if i < c.scene.marks.len() {
-            let p = rect_path(mark_box(c.scene.marks[i]).inset(-3.0, -3.0))
-            let _ = Mac.dash(p, sel(c"setLineDash:count:phase:"), [5.0, 3.0], 2, 0.0)
-            width(p, 1.5 / thin)
-            stroke_with(ink(ACCENT))
-            stroke(p)
-        }
     }
     if c.tool == .Crop {
         if c.crop is .Some(r) {

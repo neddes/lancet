@@ -111,35 +111,35 @@ pub fn move_mark(mut m: Mark, dx: f64, dy: f64) {
 
 // ---- Drawing marks ----
 
-/// Neat Shottr-style open chevron arrowhead stroked at the same weight as the shaft.
-priv fn arrow_head(tip: Pt, angle: f64, len: f64, stroke_w: f64) needs { Mac, macui.AppKit } {
+/// Adds an open chevron to the shaft: drawn as one line, the head throws no shadow on it.
+priv fn arrow_head(p: u64, tip: Pt, angle: f64, len: f64) needs { Mac, macui.AppKit } {
     let spread = 0.56
     let lx = tip.x - std.f64.cos(angle - spread) * len
     let ly = tip.y - std.f64.sin(angle - spread) * len
     let rx = tip.x - std.f64.cos(angle + spread) * len
     let ry = tip.y - std.f64.sin(angle + spread) * len
-    let p = path()
-    width(p, stroke_w)
-    round_caps(p)
-    round_joins(p)
     move_to(p, lx, ly)
     line_to(p, tip.x, tip.y)
     line_to(p, rx, ry)
-    stroke(p)
 }
 
+/// A longer arrow is a thicker one: as set at 150 points long, a third more at 400, double at 1000.
+pub fn arrow_weight(stroke: f64, dist: f64) -> f64 {
+    stroke * std.f64.clamp(0.4 + 0.6 * std.f64.sqrt(dist / 150.0), 0.75, 2.2)
+}
 priv fn draw_arrow(m: Mark) needs { Mac, macui.AppKit } {
     let dx = m.to.x - m.from.x
     let dy = m.to.y - m.from.y
     let dist = std.f64.hypot(dx, dy)
     if dist < 4.0 { return }
-    let len = std.f64.min(dist * 0.45, std.f64.max(12.0, m.stroke * 3.2))
+    let heavy = arrow_weight(m.stroke, dist)
+    let len = std.f64.min(dist * 0.45, std.f64.max(12.0, heavy * 3.2))
     save_state()
     shadow(0.20, 4.0, -1.5)
     let color = ink(m.color)
     stroke_with(color)
     let shaft = path()
-    width(shaft, m.stroke)
+    width(shaft, heavy)
     round_caps(shaft)
     round_joins(shaft)
     if m.style == 1 {
@@ -151,17 +151,16 @@ priv fn draw_arrow(m: Mark) needs { Mac, macui.AppKit } {
         let a = std.f64.atan2(m.to.y - ctrl.y, m.to.x - ctrl.x)
         move_to(shaft, m.from.x, m.from.y)
         curve_to(shaft, m.to, ctrl, ctrl)
-        stroke(shaft)
-        arrow_head(m.to, a, len, m.stroke)
+        arrow_head(shaft, m.to, a, len)
     } else {
         let a = std.f64.atan2(dy, dx)
         let back = a + std.f64.PI
         move_to(shaft, m.from.x, m.from.y)
         line_to(shaft, m.to.x, m.to.y)
-        stroke(shaft)
-        arrow_head(m.to, a, len, m.stroke)
-        if m.style == 2 { arrow_head(m.from, back, len, m.stroke) }
+        arrow_head(shaft, m.to, a, len)
+        if m.style == 2 { arrow_head(shaft, m.from, back, len) }
     }
+    stroke(shaft)
     restore_state()
 }
 

@@ -32,6 +32,42 @@ test "settings json roundtrip and normalization" {
     assert(broken.jpeg_quality == 40)
 }
 
+test "how the tools were left is remembered, and an older settings file still reads" {
+    let home = "/Users/testuser"
+    let old = std.json.decode<Settings>("{\"window_bg\":\"solid\",\"scroll_speed\":40,\"hotkeys\":{}}") catch { _ => {
+        assert(false)
+        default_settings(home)
+    } }
+    assert(old.window_bg == "solid" && old.scroll_speed == 40)
+    assert(old.tools.color == "#FF564C" && old.tools.stroke == 4.0 && !old.tools.border)
+
+    old.tools = ToolSettings { color: "#78A4FF", stroke: 9.0, badge: false, arrow: 2, blur: 1, spot: 1, dim: 0.8, border: true, backdrop: "gradient" }
+    let back = std.json.decode<Settings>(std.json.encode(old)) catch { _ => {
+        assert(false)
+        default_settings(home)
+    } }
+    normalize_settings(mut back, home)
+    let t = back.tools.clone()
+    assert(t.color == "#78A4FF" && t.stroke == 9.0 && !t.badge && t.arrow == 2 && t.blur == 1)
+    assert(t.spot == 1 && t.dim == 0.8 && t.border && t.backdrop == "gradient" && t.marker == "#FFD83D")
+
+    let odd = Settings { tools: ToolSettings { stroke: 900.0, dim: 3.0, arrow: 7, blur: 9, spot: 4, backdrop: "x" } }
+    normalize_settings(mut odd, home)
+    assert(odd.tools.stroke == 4.0 && odd.tools.dim == 0.54 && odd.tools.arrow == 0 && odd.tools.blur == 0)
+    assert(odd.tools.spot == 0 && odd.tools.backdrop == "wallpaper")
+}
+
+test "an arrow gets thicker the longer it is, within bounds" {
+    assert(std.f64.abs(arrow_weight(4.0, 150.0) - 4.0) < 0.001)
+    let last = 0.0
+    for d in [10.0f64, 100.0, 200.0, 400.0, 800.0] {
+        let w = arrow_weight(4.0, d)
+        assert(w > last)
+        last = w
+    }
+    assert(arrow_weight(4.0, 1.0) == 3.0 && arrow_weight(4.0, 9000.0) == 8.8)
+}
+
 test "smart pixel measurement snaps to contrasting borders" {
     // 20x10 RGBA image: white background, dark 1px border around inner box [4..15, 2..7]
     let w: u32 = 20

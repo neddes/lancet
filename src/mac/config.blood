@@ -44,10 +44,14 @@ pub fn edit_cfg(f: (mut Settings) -> () from { f }) needs { Mac, macui.AppKit } 
     }
 }
 
-/// Writes the settings to disk and applies the shortcuts.
-pub fn save_cfg() needs { Mac, macui.AppKit } {
+/// Writes the settings to disk.
+pub fn store_cfg() needs { Mac, macui.AppKit } {
     let text = std.json.encode(cfg())
     let _ = Mac.core_save_settings(std.bytes.of_str(text).view_of())
+}
+/// Writes the settings to disk and applies the shortcuts.
+pub fn save_cfg() needs { Mac, macui.AppKit } {
+    store_cfg()
     register_hotkeys()
 }
 

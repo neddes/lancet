@@ -241,6 +241,13 @@ priv fn build_settings(e: u64, foot: u64) needs { Mac, macui.AppKit } {
     let host = view_new(c"NSView", rect(0.0, 0.0, 10.0, FOOT))
     set_prop(e, c"lcTitle", label(host, lit(c""), Rect {}, font(12.0, SEMIBOLD), white(0.94, 1.0)))
 
+    // Spotlight only: an empty ring in front of the colours, for no border.
+    let bare = hit_area(host, rect(0.0, 11.0, 18.0, 18.0), e, c"actNoBorder:")
+    call1(bare, c"setImage:", icon(c"circle.dashed", 15.0, MEDIUM))
+    call1(bare, c"setToolTip:", lit(c"No border"))
+    set_prop(e, c"lcBare", bare)
+
+    let c = canvas(prop(e, c"lcCanvas"))
     let row = view_new(c"NSView", rect(0.0, 0.0, 133.0, FOOT))
     let swatches = new(c"NSMutableArray")
     for i in 0..SWATCHES.len() {
@@ -253,33 +260,24 @@ priv fn build_settings(e: u64, foot: u64) needs { Mac, macui.AppKit } {
     add(host, row)
     set_prop(e, c"lcSwatchRow", row)
     set_prop(e, c"lcSwatches", swatches)
-    mark_swatch(e, 0)
 
     let slider = view_new(c"LancetSlider", rect(0.0, 9.0, 84.0, 22.0))
-    set_real(slider, c"lcValue", 0.25)
+    set_real(slider, c"lcValue", (c.stroke - STROKE_LEAST) / STROKE_SPAN)
+    call1(slider, c"setToolTip:", lit(c"Thickness"))
     set_word(slider, c"lcEditor", e)
     add(host, slider)
     set_prop(e, c"lcSlider", slider)
 
-    // Spotlight only: how dark the rest gets, and the border.
+    // Spotlight only: how dark the rest gets.
     let dim = view_new(c"LancetSlider", rect(0.0, 9.0, 84.0, 22.0))
-    set_real(dim, c"lcValue", dim_place(SPOT_DIM))
+    set_real(dim, c"lcValue", dim_place(c.dim))
     set_word(dim, c"lcEditor", e)
     set_word(dim, c"lcDims", 1)
     call1(dim, c"setToolTip:", lit(c"How dark the rest gets"))
     add(host, dim)
     set_prop(e, c"lcDim", dim)
-    set_prop(e, c"lcDimText", label(host, lit(c"54%"), Rect {}, digits(12.0, MEDIUM), white(0.78, 1.0)))
-    let edged = view_new(c"NSButton", Rect {})
-    call1(edged, c"setButtonType:", 3)
-    call1(edged, c"setControlSize:", 1)
-    call1(edged, c"setAttributedTitle:", Mac.autorelease(msg2(
-        alloc(c"NSAttributedString"), c"initWithString:attributes:", lit(c"Border"), attrs(font(12.0, MEDIUM), white(0.84, 1.0)),
-    )))
-    aim(edged, e, c"actToggleBorder:")
-    add(host, edged)
-    set_prop(e, c"lcEdged", edged)
-    set_prop(e, c"lcStroke", label(host, lit(c"4 px"), Rect {}, digits(12.0, MEDIUM), white(0.78, 1.0)))
+    set_prop(e, c"lcDimText", label(host, ns("${round_i64(c.dim * 100.0)}%"), Rect {}, digits(12.0, MEDIUM), white(0.78, 1.0)))
+    set_prop(e, c"lcStroke", label(host, ns("${round_i64(c.stroke)} px"), Rect {}, digits(12.0, MEDIUM), white(0.78, 1.0)))
 
     let seg = msg4(
         cls(c"NSSegmentedControl"), c"segmentedControlWithLabels:trackingMode:target:action:",
@@ -295,7 +293,7 @@ priv fn build_settings(e: u64, foot: u64) needs { Mac, macui.AppKit } {
 
 /// What there is to set about a tool, and whether its name has to be told: not when its button is lit.
 @derive(Copy)
-priv struct Knobs { pub name: bool = false, pub color: bool = true, pub size: bool = true, pub style: bool = false, pub spot: bool = false }
+priv struct Knobs { pub name: bool = false, pub color: bool = true, pub size: bool = true, pub style: bool = false, pub spot: bool = false, pub numbers: bool = true }
 priv fn knobs(c: Canvas) -> Knobs {
     match c.tool {
         .Arrow | .Text => Knobs { style: true }
@@ -303,7 +301,7 @@ priv fn knobs(c: Canvas) -> Knobs {
         .Backdrop => Knobs { color: false, size: false, style: true }
         .Select | .Crop => Knobs { color: false, size: false }
         .Measure => Knobs { size: false }
-        .Spotlight => Knobs { name: true, color: c.edged, size: c.edged, style: true, spot: true }
+        .Spotlight => Knobs { name: true, style: true, spot: true }
         .Magnifier => Knobs { name: true, color: false }
         .Highlighter | .Counter | .Oval | .Line => Knobs { name: true }
         .Rect | .Pen => Knobs {}
@@ -324,14 +322,12 @@ priv fn lay_out_settings(e: u64, k: Knobs) -> f64 needs { Mac, macui.AppKit } {
     let seg_y = std.f64.floor((FOOT - s.y) * 0.5)
     let x = place(title, k.name, 0.0, 12.0, std.f64.ceil(size_of(title, c"fittingSize").x), 16.0, 14.0)
     if k.spot { x = place(seg, true, x, seg_y, std.f64.ceil(s.x), s.y, 12.0) }
-    x = place(prop(e, c"lcDim"), k.spot, x, 9.0, 84.0, 22.0, 4.0)
-    x = place(prop(e, c"lcDimText"), k.spot, x, 12.0, 34.0, 16.0, 12.0)
-    let edged = prop(e, c"lcEdged")
-    let t = size_of(edged, c"fittingSize")
-    x = place(edged, k.spot, x, std.f64.floor((FOOT - t.y) * 0.5), std.f64.ceil(t.x), t.y, 12.0)
+    x = place(prop(e, c"lcDim"), k.spot, x, 9.0, 84.0, 22.0, if k.numbers { 4.0 } else { 10.0 })
+    x = place(prop(e, c"lcDimText"), k.spot && k.numbers, x, 12.0, 34.0, 16.0, 12.0)
+    x = place(prop(e, c"lcBare"), k.spot, x, 11.0, 18.0, 18.0, 5.0)
     x = place(prop(e, c"lcSwatchRow"), k.color, x, 0.0, 133.0, FOOT, 10.0)
-    x = place(prop(e, c"lcSlider"), k.size, x, 9.0, 84.0, 22.0, 4.0)
-    x = place(prop(e, c"lcStroke"), k.size, x, 12.0, 36.0, 16.0, 10.0)
+    x = place(prop(e, c"lcSlider"), k.size, x, 9.0, 84.0, 22.0, if k.numbers { 4.0 } else { 10.0 })
+    x = place(prop(e, c"lcStroke"), k.size && k.numbers, x, 12.0, 36.0, 16.0, 10.0)
     if !k.spot { x = place(seg, k.style, x, seg_y, std.f64.ceil(s.x), s.y, 10.0) }
     x - 10.0
 }
@@ -339,18 +335,24 @@ priv fn lay_out_settings(e: u64, k: Knobs) -> f64 needs { Mac, macui.AppKit } {
 priv fn lay_out_foot(e: u64) needs { Mac, macui.AppKit } {
     let host = prop(e, c"lcSettings")
     if host == 0 { return }
-    let k = knobs(canvas(prop(e, c"lcCanvas")))
+    let c = canvas(prop(e, c"lcCanvas"))
+    let k = knobs(c)
     let all = bounds(msg(host, c"superview")).w
     let most = all - 16.0 - 12.0 - ZOOM_W
     let w = lay_out_settings(e, k)
-    // A spotlight with a border has more to set than a small window can show.
+    // A spotlight has more to set than a small window can show.
     if w > most && k.spot {
         k.name = false
         w = lay_out_settings(e, k)
         if w > most {
-            k.size = false
+            k.numbers = false
             w = lay_out_settings(e, k)
         }
+    }
+    // Without a border there is no thickness to set. Its place stays, so the colours don't jump.
+    if k.spot && !c.edged {
+        call1(prop(e, c"lcSlider"), c"setHidden:", 1)
+        call1(prop(e, c"lcStroke"), c"setHidden:", 1)
     }
     let from = 16.0
     let rest = RIGHT_W
@@ -365,10 +367,14 @@ priv fn lay_out_foot(e: u64) needs { Mac, macui.AppKit } {
     call_rect(host, c"setFrame:", rect(from, 0.0, std.f64.max(0.0, w), FOOT))
     call_rect(prop(e, c"lcRight"), c"setFrame:", rect(all - rest, 0.0, 254.0, FOOT))
 }
-priv fn mark_swatch(e: u64, chosen: u64) needs { Mac, macui.AppKit } {
+/// Rings the colour in hand, or lights the empty ring when a spotlight has no border.
+priv fn mark_swatch(e: u64, c: Canvas) needs { Mac, macui.AppKit } {
+    let bare = c.tool == .Spotlight && !c.edged
+    call1(prop(e, c"lcBare"), c"setContentTintColor:", if bare { plain_white() } else { white(1.0, 0.42) })
     let all = prop(e, c"lcSwatches")
+    let have = hex_of(c.color)
     for i in 0..count(all) {
-        let on = i == chosen
+        let on = !bare && SWATCHES[i] == have
         border(at(all, i), if on { 2.0 } else { 1.0 }, if on { plain_white() } else { white(1.0, 0.20) })
     }
 }
@@ -404,13 +410,17 @@ pub fn lc_slider_mouse(this: u64, cmd: u64, event: u64) {
             c.dim = std.f64.round((DIM_LEAST + x * (DIM_MOST - DIM_LEAST)) * 100.0) / 100.0
             set_text(prop(e, c"lcDimText"), "${round_i64(c.dim * 100.0)}%")
         } else {
-            c.stroke = std.f64.round(1.5 + x * 12.5)
+            c.stroke = std.f64.round(STROKE_LEAST + x * STROKE_SPAN)
             set_text(prop(e, c"lcStroke"), "${round_i64(c.stroke)} px")
         }
         light_up(mut c)
+        // To disk once, when the knob is let go.
+        leave_tools(c, cmd == sel(c"mouseUp:"))
         keep(v, move c)
     }
 }
+priv const STROKE_LEAST: f64 = 1.5
+priv const STROKE_SPAN: f64 = 12.5
 priv const DIM_LEAST: f64 = 0.2
 priv const DIM_MOST: f64 = 0.95
 /// Where the slider stands for a darkness.
@@ -421,7 +431,7 @@ priv fn dim_place(dim: f64) -> f64 { (dim - DIM_LEAST) / (DIM_MOST - DIM_LEAST) 
 pub fn show_color(e: u64, c: Rgba) needs { Mac, macui.AppKit } {
     if e == 0 { return }
     backdrop(prop(e, c"lcDot"), ink(c))
-    set_text(prop(e, c"lcHex"), format_hex_rgb(channel(c.r), channel(c.g), channel(c.b)))
+    set_text(prop(e, c"lcHex"), hex_of(c))
 }
 // `lcFitted`: what the zoom follows when the window or the picture changes. 0 when somebody chose one.
 priv const WHOLE: u64 = 1
@@ -509,8 +519,8 @@ pub fn select_tool(e: u64, t: ToolKind) needs { Mac, macui.AppKit } {
     commit_text(v)
     let c = canvas(v)
     c.tool = t
-    if t == .Backdrop && c.scene.frame == .None { c.scene.frame = .Wallpaper }
-    if t == .Highlighter { c.color = MARKER }
+    if t == .Backdrop && c.scene.frame == .None { c.scene.frame = c.framing }
+    c.color = if t == .Highlighter { c.marker } else { c.paint }
     if t != .Measure { c.hover = .None }
 
     let all = prop(e, c"lcButtons")
@@ -536,6 +546,7 @@ pub fn select_tool(e: u64, t: ToolKind) needs { Mac, macui.AppKit } {
         .Spotlight => styles(seg, ["Rect", "Oval"], c.spot)
         _ => {}
     }
+    mark_swatch(e, c)
     keep(v, move c)
     lay_out_foot(e)
     refresh_numbers(e)
@@ -646,18 +657,16 @@ pub fn lc_editor_action(this: u64, cmd: u64, sender: u64) {
         }
         else if cmd == sel(c"actPickSwatch:") {
             let c = canvas(v)
-            let i = msg(sender, c"tag")
-            c.color = parse_hex(SWATCHES[i], ACCENT)
-            mark_swatch(this, i)
-            light_up(mut c)
-            keep(v, move c)
+            c.color = parse_hex(SWATCHES[msg(sender, c"tag")], ACCENT)
+            if c.tool == .Highlighter { c.marker = c.color } else { c.paint = c.color }
+            // For a spotlight this is the border: picking a colour turns it on.
+            if c.tool == .Spotlight { c.edged = true }
+            show_paint(this, move c)
         }
-        else if cmd == sel(c"actToggleBorder:") {
+        else if cmd == sel(c"actNoBorder:") {
             let c = canvas(v)
-            c.edged = msg(sender, c"state") == 1
-            light_up(mut c)
-            keep(v, move c)
-            lay_out_foot(this)
+            c.edged = false
+            show_paint(this, move c)
         }
         else if cmd == sel(c"actStyleSegmentChanged:") { pick_style(this, msg(sender, c"selectedSegment")) }
         else if cmd == sel(c"actShowResizePopover:") { show_resize(this, sender) }
@@ -682,6 +691,13 @@ pub fn lc_editor_action(this: u64, cmd: u64, sender: u64) {
         }
     }
 }
+priv fn show_paint(e: u64, move c: Canvas) needs { Mac, macui.AppKit } {
+    light_up(mut c)
+    mark_swatch(e, c)
+    leave_tools(c, true)
+    keep(prop(e, c"lcCanvas"), move c)
+    lay_out_foot(e)
+}
 priv fn pick_style(e: u64, i: u64) needs { Mac, macui.AppKit } {
     let v = prop(e, c"lcCanvas")
     let c = canvas(v)
@@ -689,11 +705,15 @@ priv fn pick_style(e: u64, i: u64) needs { Mac, macui.AppKit } {
         .Arrow => c.arrow = i
         .Text => c.badge = i == 0
         .Blur => c.blur = i
-        .Backdrop => c.scene.frame = if i == 0 { .Wallpaper } else if i == 1 { .Gradient } else { .None }
+        .Backdrop => {
+            if i < 2 { c.framing = if i == 0 { .Wallpaper } else { .Gradient } }
+            c.scene.frame = if i < 2 { c.framing } else { .None }
+        }
         .Spotlight => c.spot = i
         _ => {}
     }
     light_up(mut c)
+    leave_tools(c, true)
     keep(v, move c)
     refresh_numbers(e)
 }
@@ -762,6 +782,7 @@ pub fn install_editor_classes() needs { Mac, macui.AppKit } {
     method(s, c"drawRect:", DRAW, Mac.slider_draw_cb().raw())
     method(s, c"mouseDown:", VOID_OBJ, Mac.slider_mouse_cb().raw())
     method(s, c"mouseDragged:", VOID_OBJ, Mac.slider_mouse_cb().raw())
+    method(s, c"mouseUp:", VOID_OBJ, Mac.slider_mouse_cb().raw())
     Mac.register_class(s)
 
     install_canvas_class()
@@ -782,7 +803,7 @@ pub fn install_editor_classes() needs { Mac, macui.AppKit } {
     method(e, c"actToggleZoom:", VOID_OBJ, a)
     method(e, c"actPickSwatch:", VOID_OBJ, a)
     method(e, c"actStyleSegmentChanged:", VOID_OBJ, a)
-    method(e, c"actToggleBorder:", VOID_OBJ, a)
+    method(e, c"actNoBorder:", VOID_OBJ, a)
     method(e, c"actShowResizePopover:", VOID_OBJ, a)
     method(e, c"actResizeHalf:", VOID_OBJ, a)
     method(e, c"actResizeApply:", VOID_OBJ, a)

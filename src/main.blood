@@ -48,7 +48,8 @@ priv fn print_usage() -> u8 needs { std.sys.Stdio } {
 
         Annotate / Edit Flags (points from the top left, not pixels; repeatable in order):
           --color <#RRGGBB>       Active ink color for following ops (default #FF564C)
-          --stroke <PX>           Stroke / font size for following ops (default 4)
+          --stroke <PX>           Stroke / font size for following ops (default 4).
+                                  Arrows get thicker as they get longer
           --style <STYLE>         curved|straight|double (arrow), badge|plain (text), filled|outline (rect, oval),
                                   oval (spotlight)
           --highlight x,y,w,h     Translucent multiply-blended highlight band (default #FFD83D)

@@ -18,6 +18,27 @@ pub struct HotkeySettings {
     pub ocr_qr: macui.HotkeyBinding = macui.HotkeyBinding { key_code: 31, modifiers: 6400 }
 }
 
+/// How the editor's tools were last set. The next screenshot opens with the same.
+@derive(std.Json)
+pub struct ToolSettings {
+    pub color: str = "#FF564C"
+    /// The highlighter has a colour of its own.
+    pub marker: str = "#FFD83D"
+    pub stroke: f64 = 4.0
+    /// Text on a badge, or plain.
+    pub badge: bool = true
+    /// 0 straight, 1 curved, 2 double.
+    pub arrow: u64 = 0
+    /// 0 blur, 1 pixelate, 2 erase.
+    pub blur: u64 = 0
+    /// Spotlight: 0 rectangle, 1 oval; how dark the rest gets; with a border or without.
+    pub spot: u64 = 0
+    pub dim: f64 = 0.54
+    pub border: bool = false
+    // "wallpaper" | "gradient"
+    pub backdrop: str = "wallpaper"
+}
+
 @derive(std.Json)
 pub struct Settings {
     // "wallpaper" | "transparent" | "solid" | "trim"
@@ -47,6 +68,7 @@ pub struct Settings {
     pub upload_mode: str = "none"
     pub upload_endpoint: str = ""
     pub hotkeys: HotkeySettings = HotkeySettings {}
+    pub tools: ToolSettings = ToolSettings {}
 }
 
 pub fn default_settings(home: str) -> Settings {
@@ -85,6 +107,12 @@ pub fn normalize_settings(mut s: Settings, home: str) {
     if s.scroll_speed > 100 { s.scroll_speed = 100 }
     if s.jpeg_quality < 40 { s.jpeg_quality = 40 }
     if s.jpeg_quality > 100 { s.jpeg_quality = 100 }
+    if !(s.tools.stroke >= 1.0 && s.tools.stroke <= 14.0) { s.tools.stroke = 4.0 }
+    if !(s.tools.dim >= 0.2 && s.tools.dim <= 0.95) { s.tools.dim = 0.54 }
+    if s.tools.arrow > 2 { s.tools.arrow = 0 }
+    if s.tools.blur > 2 { s.tools.blur = 0 }
+    if s.tools.spot > 1 { s.tools.spot = 0 }
+    if s.tools.backdrop != "gradient" { s.tools.backdrop = "wallpaper" }
 }
 
 pub fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {

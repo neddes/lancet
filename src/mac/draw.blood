@@ -55,6 +55,8 @@ pub fn parse_hex(text: str, fallback: Rgba) -> Rgba {
 
 pub fn channel(v: f64) -> u8 { std.f64.round_ties_even(std.f64.clamp(v, 0.0, 1.0) * 255.0).to_u8() }
 
+pub fn hex_of(c: Rgba) -> str { format_hex_rgb(channel(c.r), channel(c.g), channel(c.b)) }
+
 pub fn save_state() needs { Mac } { call(cls(c"NSGraphicsContext"), c"saveGraphicsState") }
 pub fn restore_state() needs { Mac } { call(cls(c"NSGraphicsContext"), c"restoreGraphicsState") }
 

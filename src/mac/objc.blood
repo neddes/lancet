@@ -102,7 +102,6 @@ pub extern service Mac {
     fn r1d1(o: u64, s: u64, move a: Rect, b: f64) -> u64 = "objc_msgSend"
     fn r1d2(o: u64, s: u64, move a: Rect, b: f64, c: f64) -> u64 = "objc_msgSend"
     fn r2m1d1(o: u64, s: u64, move a: Rect, move b: Rect, c: u64, d: f64) -> u64 = "objc_msgSend"
-    fn dash(o: u64, s: u64, @ptr pattern: [f64], n: u64, phase: f64) -> u64 = "objc_msgSend"
     fn objects(o: u64, s: u64, @ptr xs: [u64], n: u64) -> u64 = "objc_msgSend"
     fn bytes(o: u64, s: u64, @ptr xs: [u8], n: u64, encoding: u64) -> u64 = "objc_msgSend"
     fn bitmap(
