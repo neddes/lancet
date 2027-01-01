@@ -1,6 +1,6 @@
 # Lancet landing page
 
-Run `./build.sh` from this directory on a build host with Git, Blood 0.0.26 and Clang 16+. The script checks out the pinned [blood-web](https://github.com/anomalyco/blood-web/tree/49f7dca595840836a4edbdd2894113de9f5e3cd0) revision in the ignored framework directory. Wrangler runs the same command and serves dist. Run `blood check` and `blood test` after the first build.
+Run `./build.sh` from this directory on a build host with Git, Blood 0.0.29 and Clang 16+. The script checks out the pinned [blood-web](https://github.com/anomalyco/blood-web/tree/49f7dca595840836a4edbdd2894113de9f5e3cd0) revision in the ignored framework directory. Wrangler runs the same command and serves dist. Run `blood check` and `blood test` after the first build.
 
 The landing package generates static HTML and inlines style.css. The framework supplies blood-dom for the gallery. The Cloudflare Worker still serves the installer and redirects. Keep the original JPEG for the full-size view and social previews.
 

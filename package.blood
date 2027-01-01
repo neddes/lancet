@@ -13,20 +13,12 @@ Package {
             "RegisterEventHotKey", "UnregisterEventHotKey",
             "calloc", "free", "memcpy", "strlen", "dlsym", "getpid", "arc4random"
         ]
-        macos: Link {
-            frameworks: [
-                "Cocoa",
-                "Carbon",
-                "QuartzCore",
-                "CoreGraphics",
-                "ScreenCaptureKit",
-                "Vision",
-                "ImageIO",
-                "UniformTypeIdentifiers",
-                "ServiceManagement",
-                "Accelerate"
-            ]
-        }
+        links: [
+            Link {
+                target: "macos"
+                frameworks: ["Cocoa", "Carbon", "QuartzCore", "CoreGraphics", "ScreenCaptureKit", "Vision", "ImageIO", "UniformTypeIdentifiers", "ServiceManagement", "Accelerate"]
+            }
+        ]
     }
     batches: [
         Batch { name: "lancet", include: ["src/*.blood", "src/mac/*.blood"], exclude: ["src/*_tests.blood"] }

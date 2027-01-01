@@ -12,7 +12,7 @@ priv struct KernelBenchRow {
 
 @derive(std.Json)
 priv struct BenchReport {
-    pub engine: str = "blood-0.0.26-arm64-opts-lto"
+    pub engine: str = "blood-0.0.29-arm64-opts-lto"
     pub kernels: Vec<KernelBenchRow>
 }
 

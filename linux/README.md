@@ -1,6 +1,6 @@
 # Lancet on headless Linux
 
-Run `./linux/build.sh` from the repository with Blood 0.0.26 and Clang 16+ on Linux. It builds `build/lancet-linux` in isolation from the Mac target. The Linux entry point shares the Blood request parser, pixel ruler, mosaic filter, PNG encoder and frame compositor.
+Run `./linux/build.sh` from the repository with Blood 0.0.29 and Clang 16+ on Linux. It builds `build/lancet-linux` in isolation from the Mac target. The Linux entry point shares the Blood request parser, pixel ruler, mosaic filter, PNG encoder and frame compositor.
 
 The Blood CLI starts a local ChromeDriver on a system-assigned port for each web capture. Supply matching Chromium and ChromeDriver binaries with `LANCET_CHROME` and `LANCET_DRIVER`. It uses a fresh browser session with no saved logins. Use an existing headless browser test to reach authenticated states, then pass the PNG to annotate. No Mac access is needed.
 

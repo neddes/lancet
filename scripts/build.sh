@@ -29,21 +29,21 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-DB="$ROOT/.blood/store"
-mkdir -p "$ROOT/.blood" "$ROOT/build"
+# Let Blood select a compatible store when the toolchain changes.
+mkdir -p "$ROOT/build"
 
 if [ "$SKIP_TESTS" != "1" ]; then
   echo "==> Running Blood unit tests..."
-  blood --db "$DB" test
+  blood test
   echo "==> Checking & linting Blood sources..."
-  blood --db "$DB" check
-  blood --db "$DB" lint
+  blood check
+  blood lint
 fi
 
 STAGE_BIN="$ROOT/build/lancet.stage"
 echo "==> Building Lancet native macOS binary ($RELEASE_FLAGS)..."
 # shellcheck disable=SC2086
-blood --db "$DB" build lancet.main $RELEASE_FLAGS -o "$STAGE_BIN"
+blood build lancet.main $RELEASE_FLAGS -o "$STAGE_BIN"
 
 APP="$ROOT/build/Lancet.app"
 TARGET_APP="$APP"

@@ -123,7 +123,7 @@ Coordinates are points from the top left, so half the pixels of a Retina picture
 
 ## Build from Source
 
-Requires macOS 15+ (Apple Silicon) and the [Blood](https://blood-lang.org/) compiler (`v0.0.26`).
+Requires macOS 15+ (Apple Silicon) and the [Blood](https://blood-lang.org/) compiler (`v0.0.29`).
 
 ```sh
 git clone https://github.com/neddes/lancet.git
