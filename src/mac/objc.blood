@@ -189,6 +189,22 @@ pub extern service Mac {
         cache: u64, solid: i32, r: u8, g: u8, b: u8, win: u64, win_len: u64, w: u32, h: u32,
         pad_x: u32, pad_y: u32, radius: u32, out: u64, out_len: u64,
     ) -> i32 = "bs_core_wp_compose"
+    fn core_extract_edge_palette(rgba: u64, len: u64, w: u32, h: u32, @ptr mut out: [u8], out_len: u64) -> i32 = "bs_core_extract_edge_palette"
+    fn core_mockup_compose(
+        wp_cache: u64,
+        sub: u64, sub_len: u64, sub_w: u32, sub_h: u32,
+        out: u64, out_len: u64, out_w: u32, out_h: u32,
+        bg_kind: i32,
+        c1_r: u8, c1_g: u8, c1_b: u8,
+        c2_r: u8, c2_g: u8, c2_b: u8,
+        c3_r: u8, c3_g: u8, c3_b: u8,
+        angle_deg: f64,
+        tl_x: f64, tl_y: f64,
+        tr_x: f64, tr_y: f64,
+        br_x: f64, br_y: f64,
+        bl_x: f64, bl_y: f64,
+        shadow_alpha: f64, blur_px: f64, offset_y_px: f64,
+    ) -> i32 = "bs_core_mockup_compose"
     fn core_load_settings(mut out: [u8]) -> u64 = "bs_core_load_settings_json"
     fn core_default_settings(mut out: [u8]) -> u64 = "bs_core_default_settings_json"
     fn core_save_settings(input: [u8]) -> i32 = "bs_core_save_settings_json"
@@ -239,7 +255,24 @@ pub extern service Mac {
     @c_symbol("lc_copy_text") fn copy_text_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_pick_for_caller") fn pick_for_caller_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_show_editor") fn show_editor_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_show_mockup_editor") fn show_mockup_editor_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("lc_show_prefs") fn show_prefs_cb() -> std.ffi.CFn<fn(u64) -> ()>
+
+    @c_symbol("lc_mockup_action") fn mockup_action_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_mockup_slider_draw") fn mockup_slider_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
+    @c_symbol("lc_mockup_slider_mouse") fn mockup_slider_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_bg_swatch_draw") fn bg_swatch_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
+    @c_symbol("lc_bg_swatch_mouse") fn bg_swatch_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_preset_card_draw") fn preset_card_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
+    @c_symbol("lc_preset_card_mouse") fn preset_card_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_layout_card_draw") fn layout_card_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
+    @c_symbol("lc_layout_card_mouse") fn layout_card_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_aspect_tile_draw") fn aspect_tile_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
+    @c_symbol("lc_aspect_tile_mouse") fn aspect_tile_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_mockup_toggle_draw") fn mockup_toggle_draw_cb() -> std.ffi.CFn<fn(u64, u64, f64, f64, f64, f64) -> ()>
+    @c_symbol("lc_mockup_toggle_mouse") fn mockup_toggle_mouse_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("lc_mockup_ocr") fn mockup_ocr_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lc_mockup_ocr_done") fn mockup_ocr_done_cb() -> std.ffi.CFn<fn(u64) -> ()>
 
     @c_symbol("lc_canvas_free") fn canvas_free_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("lc_canvas_track") fn canvas_track_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>

@@ -8,6 +8,7 @@ pub enum ToolKind {
     Measure
     Rect
     Backdrop
+    Mockup
     Pen
     Magnifier
     Blur

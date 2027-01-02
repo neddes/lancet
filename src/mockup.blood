@@ -1,0 +1,598 @@
+namespace lancet
+
+// Mockup studio catalog, size guidance, backgrounds, tilt layouts, and 3D perspective projection math.
+// Pure Blood with no AppKit dependency so every part is covered by `blood test`.
+
+@derive(std.Json)
+pub struct MockupSpec {
+    /// Device, browser, or frame id; "" or "none" means mockup mode is inactive.
+    pub preset: str = ""
+    pub variant: str = ""
+    /// Optional URL / address shown in browser chrome.
+    pub url: str = ""
+    /// Background preset id, "wallpaper", "transparent", "#RRGGBB", or "grad:#RRGGBB,#RRGGBB".
+    pub bg: str = "shots"
+    /// Named tilt/layout preset ("flat", "tilt-left", "tilt-right", "angle-left", "angle-right", "lean-back", "isometric").
+    pub layout: str = "flat"
+    pub tilt_x: f64 = 0.0
+    pub tilt_y: f64 = 0.0
+    pub tilt_z: f64 = 0.0
+    pub zoom: f64 = 1.0
+    pub padding: f64 = 64.0
+    pub radius: f64 = 14.0
+    pub shadow: f64 = 45.0
+    /// Canvas aspect ratio: "auto", "4:3", "16:9", "16:10", "1:1", "9:16", "3:2".
+    pub aspect: str = "auto"
+    /// Hide the outer wallpaper/solid frame around a captured window while in Mockup mode.
+    pub hide_outer_bg: bool = true
+    /// How screenshots fit inside fixed-aspect devices: "smart" (auto extend-fit on mismatch), "fill" (cover), "contain" (full fit).
+    pub fit: str = "smart"
+}
+
+@derive(std.Json)
+pub struct MockupPreset {
+    pub id: str = ""
+    pub name: str = ""
+    /// "frame" | "browser" | "phone" | "tablet" | "laptop" | "desktop" | "wearable"
+    pub category: str = ""
+    /// Recommended screen dimensions in pixels (0,0 means adapts to media).
+    pub screen_w: u32 = 0
+    pub screen_h: u32 = 0
+    pub guidance: str = "Adapts to media"
+    pub variants: Vec<str> = []
+    pub default_variant: str = ""
+    /// Normalized device frame bounds relative to the [0..1, 0..1] screen rect (from Shots).
+    pub frame_left: f64 = 0.0
+    pub frame_top: f64 = 0.0
+    pub frame_w: f64 = 1.0
+    pub frame_h: f64 = 1.0
+    /// Screen corner radius as a percentage of the screen's shorter side.
+    pub corner_pct: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct BgPreset {
+    pub id: str = ""
+    pub name: str = ""
+    /// "gradient" | "wallpaper" | "solid" | "transparent"
+    pub kind: str = "gradient"
+    pub c1: str = "#FF4D4D"
+    pub c2: str = "#C828B5"
+    pub c3: str = "#4D3BFF"
+    pub angle: f64 = 135.0
+}
+
+@derive(std.Json)
+pub struct LayoutPreset {
+    pub id: str = ""
+    pub name: str = ""
+    pub tilt_x: f64 = 0.0
+    pub tilt_y: f64 = 0.0
+    pub tilt_z: f64 = 0.0
+    pub zoom: f64 = 1.0
+}
+
+@derive(std.Json)
+pub struct MockupCatalog {
+    pub presets: Vec<MockupPreset> = []
+    pub backgrounds: Vec<BgPreset> = []
+    pub layouts: Vec<LayoutPreset> = []
+    pub aspects: Vec<str> = []
+}
+
+pub fn default_mockup_spec() -> MockupSpec {
+    MockupSpec {
+        preset: "safari-light"
+        variant: ""
+        url: ""
+        bg: "shots"
+        layout: "flat"
+        tilt_x: 0.0
+        tilt_y: 0.0
+        tilt_z: 0.0
+        zoom: 1.0
+        padding: 64.0
+        radius: 14.0
+        shadow: 45.0
+        aspect: "auto"
+    }
+}
+
+pub fn mockup_active(m: MockupSpec) -> bool {
+    !m.preset.is_empty() && m.preset != "none"
+}
+
+pub fn mockup_aspects() -> Vec<str> {
+    ["auto", "4:3", "16:9", "16:10", "1:1", "9:16", "3:2"]
+}
+
+pub fn mockup_categories() -> Vec<str> {
+    ["frame", "browser", "phone", "tablet", "laptop", "desktop", "wearable"]
+}
+
+pub fn mockup_category_label(cat: str) -> str {
+    match cat {
+        "frame" => "Frame"
+        "browser" => "Browser"
+        "phone" => "Phone"
+        "tablet" => "Tablet"
+        "laptop" => "Laptop"
+        "desktop" => "Desktop"
+        "wearable" => "Watch"
+        _ => cat.clone()
+    }
+}
+
+pub fn mockup_presets() -> Vec<MockupPreset> {
+    [
+        // Adaptive screenshot frames
+        MockupPreset { id: "screenshot", name: "Clean", category: "frame", guidance: "Adapts to media" },
+        MockupPreset { id: "glass-light", name: "Light Glass", category: "frame", guidance: "Adapts to media" },
+        MockupPreset { id: "glass-dark", name: "Dark Glass", category: "frame", guidance: "Adapts to media" },
+        MockupPreset { id: "border", name: "Border", category: "frame", guidance: "Adapts to media" },
+        // Vector macOS browser chrome
+        MockupPreset { id: "safari-light", name: "Safari Light", category: "browser", guidance: "Adapts to media" },
+        MockupPreset { id: "safari-dark", name: "Safari Dark", category: "browser", guidance: "Adapts to media" },
+        MockupPreset { id: "chrome-light", name: "Chrome Light", category: "browser", guidance: "Adapts to media" },
+        MockupPreset { id: "chrome-dark", name: "Chrome Dark", category: "browser", guidance: "Adapts to media" },
+        MockupPreset { id: "arc-light", name: "Arc Light", category: "browser", guidance: "Adapts to media" },
+        MockupPreset { id: "arc-dark", name: "Arc Dark", category: "browser", guidance: "Adapts to media" },
+        MockupPreset { id: "dia-light", name: "Dia Light", category: "browser", guidance: "Adapts to media" },
+        MockupPreset { id: "dia-dark", name: "Dia Dark", category: "browser", guidance: "Adapts to media" },
+        // Phones (real transparent PNG bezels from Shots)
+        MockupPreset {
+            id: "iphone-18-pro", name: "iPhone 18 Pro", category: "phone",
+            screen_w: 402, screen_h: 874, guidance: "402 × 874",
+            variants: ["black", "silver", "glacier", "burgundy"], default_variant: "black",
+            frame_left: -0.0584, frame_top: -0.0251, frame_w: 1.1169, frame_h: 1.0502, corner_pct: 14.5,
+        },
+        MockupPreset {
+            id: "iphone-18-pro-max", name: "iPhone 18 Pro Max", category: "phone",
+            screen_w: 440, screen_h: 956, guidance: "440 × 956",
+            variants: ["black", "burgundy"], default_variant: "black",
+            frame_left: -0.0556, frame_top: -0.0219, frame_w: 1.1113, frame_h: 1.0438, corner_pct: 13.8,
+        },
+        MockupPreset {
+            id: "iphone-air", name: "iPhone Air", category: "phone",
+            screen_w: 420, screen_h: 912, guidance: "420 × 912",
+            variants: ["space-black", "cloud-white"], default_variant: "space-black",
+            frame_left: -0.1236, frame_top: -0.1232, frame_w: 1.2465, frame_h: 1.2465, corner_pct: 15.0,
+        },
+        MockupPreset {
+            id: "iphone-duo", name: "iPhone Duo", category: "phone",
+            screen_w: 890, screen_h: 626, guidance: "890 × 626",
+            variants: ["night-sky", "star-white"], default_variant: "night-sky",
+            frame_left: -0.0410, frame_top: -0.0587, frame_w: 1.0820, frame_h: 1.1174, corner_pct: 6.5,
+        },
+        MockupPreset {
+            id: "pixel-11-pro", name: "Pixel 11 Pro", category: "phone",
+            screen_w: 640, screen_h: 1428, guidance: "640 × 1428",
+            variants: ["obsidian", "fog"], default_variant: "obsidian",
+            frame_left: -0.0626, frame_top: -0.0266, frame_w: 1.1253, frame_h: 1.0532, corner_pct: 12.0,
+        },
+        MockupPreset {
+            id: "galaxy-s26-ultra", name: "Galaxy S26 Ultra", category: "phone",
+            screen_w: 720, screen_h: 1560, guidance: "720 × 1560",
+            variants: ["black", "white"], default_variant: "black",
+            frame_left: -0.0489, frame_top: -0.0220, frame_w: 1.0978, frame_h: 1.0441, corner_pct: 6.5,
+        },
+        // Tablets
+        MockupPreset {
+            id: "ipad-pro-11", name: "iPad Pro 11 (M5)", category: "tablet",
+            screen_w: 1668, screen_h: 2420, guidance: "1668 × 2420",
+            variants: ["space-black", "silver"], default_variant: "space-black",
+            frame_left: -0.0625, frame_top: -0.0445, frame_w: 1.1250, frame_h: 1.0889, corner_pct: 3.4,
+        },
+        MockupPreset {
+            id: "ipad-pro-13", name: "iPad Pro 13 (M5)", category: "tablet",
+            screen_w: 2064, screen_h: 2752, guidance: "2064 × 2752",
+            variants: ["space-black", "silver"], default_variant: "space-black",
+            frame_left: -0.0563, frame_top: -0.0442, frame_w: 1.1126, frame_h: 1.0884, corner_pct: 2.8,
+        },
+        // Laptops
+        MockupPreset {
+            id: "macbook-pro-14", name: "MacBook Pro 14 (M5)", category: "laptop",
+            screen_w: 3024, screen_h: 1964, guidance: "3024 × 1964",
+            variants: ["space-black", "silver"], default_variant: "space-black",
+            frame_left: -0.1374, frame_top: -0.1458, frame_w: 1.2748, frame_h: 1.2916, corner_pct: 1.2,
+        },
+        MockupPreset {
+            id: "macbook-pro-16", name: "MacBook Pro 16 (M5)", category: "laptop",
+            screen_w: 3456, screen_h: 2234, guidance: "3456 × 2234",
+            variants: ["space-black", "silver"], default_variant: "space-black",
+            frame_left: -0.1154, frame_top: -0.1347, frame_w: 1.2308, frame_h: 1.2693, corner_pct: 1.2,
+        },
+        MockupPreset {
+            id: "macbook-air-13", name: "MacBook Air 13 (M5)", category: "laptop",
+            screen_w: 2560, screen_h: 1664, guidance: "2560 × 1664",
+            variants: ["midnight", "silver", "sky-blue"], default_variant: "midnight",
+            frame_left: -0.1631, frame_top: -0.1721, frame_w: 1.3261, frame_h: 1.3441, corner_pct: 1.2,
+        },
+        // Desktops
+        MockupPreset {
+            id: "imac-24", name: "iMac 24 (M4)", category: "desktop",
+            screen_w: 4480, screen_h: 2520, guidance: "4480 × 2520",
+            variants: ["silver", "blue"], default_variant: "silver",
+            frame_left: -0.0308, frame_top: -0.0591, frame_w: 1.0617, frame_h: 1.6059, corner_pct: 0.4,
+        },
+        MockupPreset {
+            id: "studio-display", name: "Studio Display XDR", category: "desktop",
+            screen_w: 5120, screen_h: 2880, guidance: "5120 × 2880",
+            variants: ["silver"], default_variant: "silver",
+            frame_left: -0.0270, frame_top: -0.0482, frame_w: 1.0540, frame_h: 1.4434, corner_pct: 0.4,
+        },
+        // Wearables
+        MockupPreset {
+            id: "apple-watch", name: "Apple Watch 10", category: "wearable",
+            screen_w: 416, screen_h: 496, guidance: "416 × 496",
+            variants: ["jet-black"], default_variant: "jet-black",
+            frame_left: -0.4948, frame_top: -0.4968, frame_w: 1.9896, frame_h: 1.9906, corner_pct: 23.0,
+        },
+    ]
+}
+
+pub fn mockup_backgrounds() -> Vec<BgPreset> {
+    [
+        BgPreset { id: "match", name: "Extend BG", kind: "extend", c1: "#384152", c2: "#5B6B82", c3: "#1F2937", angle: 180.0 },
+        BgPreset { id: "shots", name: "Shots", kind: "gradient", c1: "#FF5F40", c2: "#D91B9B", c3: "#6030FF", angle: 135.0 },
+        BgPreset { id: "sunset", name: "Sunset", kind: "gradient", c1: "#FF7E5F", c2: "#FE5F75", c3: "#6A3093", angle: 125.0 },
+        BgPreset { id: "cosmic", name: "Cosmic", kind: "gradient", c1: "#0F172A", c2: "#312E81", c3: "#7C3AED", angle: 140.0 },
+        BgPreset { id: "ocean", name: "Ocean", kind: "gradient", c1: "#0EA5E9", c2: "#2563EB", c3: "#1E1B4B", angle: 135.0 },
+        BgPreset { id: "aurora", name: "Aurora", kind: "gradient", c1: "#10B981", c2: "#0EA5E9", c3: "#6366F1", angle: 130.0 },
+        BgPreset { id: "mint", name: "Mint", kind: "gradient", c1: "#A7F3D0", c2: "#6EE7B7", c3: "#3B82F6", angle: 135.0 },
+        BgPreset { id: "peach", name: "Peach", kind: "gradient", c1: "#FDE68A", c2: "#FCA5A5", c3: "#F472B6", angle: 135.0 },
+        BgPreset { id: "midnight", name: "Midnight", kind: "gradient", c1: "#11131C", c2: "#1E2235", c3: "#2D2A4A", angle: 145.0 },
+        BgPreset { id: "slate", name: "Slate", kind: "solid", c1: "#23252C", c2: "#23252C", c3: "#23252C", angle: 0.0 },
+        BgPreset { id: "wallpaper", name: "Wallpaper", kind: "wallpaper", c1: "#261F70", c2: "#6B52C7", c3: "#F0A6AD", angle: 42.0 },
+        BgPreset { id: "transparent", name: "None", kind: "transparent", c1: "#000000", c2: "#000000", c3: "#000000", angle: 0.0 },
+    ]
+}
+
+pub fn mockup_layouts() -> Vec<LayoutPreset> {
+    [
+        LayoutPreset { id: "flat", name: "Flat", tilt_x: 0.0, tilt_y: 0.0, tilt_z: 0.0, zoom: 1.0 },
+        LayoutPreset { id: "tilt-left", name: "Tilt Left", tilt_x: 10.0, tilt_y: -20.0, tilt_z: 6.0, zoom: 0.96 },
+        LayoutPreset { id: "tilt-right", name: "Tilt Right", tilt_x: 10.0, tilt_y: 20.0, tilt_z: -6.0, zoom: 0.96 },
+        LayoutPreset { id: "angle-left", name: "Angle L", tilt_x: 0.0, tilt_y: 0.0, tilt_z: -8.0, zoom: 0.95 },
+        LayoutPreset { id: "angle-right", name: "Angle R", tilt_x: 0.0, tilt_y: 0.0, tilt_z: 8.0, zoom: 0.95 },
+        LayoutPreset { id: "lean-back", name: "Lean Back", tilt_x: 28.0, tilt_y: 0.0, tilt_z: 0.0, zoom: 0.98 },
+        LayoutPreset { id: "isometric", name: "Isometric", tilt_x: 18.0, tilt_y: -26.0, tilt_z: 10.0, zoom: 0.92 },
+    ]
+}
+
+pub fn mockup_catalog() -> MockupCatalog {
+    MockupCatalog {
+        presets: mockup_presets()
+        backgrounds: mockup_backgrounds()
+        layouts: mockup_layouts()
+        aspects: mockup_aspects()
+    }
+}
+
+pub fn fallback_preset() -> MockupPreset { mockup_presets()[0].clone() }
+pub fn fallback_bg() -> BgPreset { mockup_backgrounds()[0].clone() }
+
+pub fn canonical_preset_id(raw: str) -> str {
+    let k = std.text.lower(raw.trim()).replace("_", "-").replace(" ", "-")
+    match k {
+        "safari" | "browser" => "safari-light"
+        "chrome" => "chrome-light"
+        "arc" => "arc-dark"
+        "dia" => "dia-light"
+        "glass" => "glass-light"
+        "frame" | "clean" => "screenshot"
+        "iphone" | "iphone18" | "iphone-18" => "iphone-18-pro"
+        "iphone-max" | "iphone-pro-max" => "iphone-18-pro-max"
+        "pixel" | "android" => "pixel-11-pro"
+        "galaxy" | "samsung" => "galaxy-s26-ultra"
+        "ipad" | "ipad-pro" | "tablet" => "ipad-pro-11"
+        "macbook" | "macbook-pro" | "laptop" => "macbook-pro-14"
+        "macbook-air" => "macbook-air-13"
+        "imac" | "desktop" => "imac-24"
+        "display" | "monitor" | "studio-display-xdr" => "studio-display"
+        "watch" | "wearable" | "apple-watch-10" => "apple-watch"
+        _ => k
+    }
+}
+
+pub fn find_mockup_preset(raw: str) -> Option<MockupPreset> {
+    let id = canonical_preset_id(raw)
+    for p in mockup_presets() {
+        if p.id == id { return .Some(p.clone()) }
+    }
+    .None
+}
+
+pub fn find_mockup_bg(raw: str) -> Option<BgPreset> {
+    let id = std.text.lower(raw.trim())
+    if id == "extend" || id == "auto" { id = "match" }
+    if id == "paper" {
+        return .Some(BgPreset { id: "paper", name: "Paper", kind: "solid", c1: "#F4F5F7", c2: "#F4F5F7", c3: "#F4F5F7", angle: 0.0 })
+    }
+    for b in mockup_backgrounds() {
+        if b.id == id { return .Some(b.clone()) }
+    }
+    .None
+}
+
+pub fn find_mockup_layout(raw: str) -> Option<LayoutPreset> {
+    let id = std.text.lower(raw.trim()).replace("_", "-").replace(" ", "-")
+    for l in mockup_layouts() {
+        if l.id == id { return .Some(l.clone()) }
+    }
+    .None
+}
+
+pub fn resolve_variant(p: MockupPreset, requested: str) -> str {
+    if p.variants.is_empty() { return "" }
+    let want = std.text.lower(requested.trim()).replace("_", "-").replace(" ", "-")
+    if !want.is_empty() {
+        for v in p.variants {
+            if v == want { return v.clone() }
+        }
+    }
+    if !p.default_variant.is_empty() { return p.default_variant.clone() }
+    p.variants[0].clone()
+}
+
+pub fn has_variant(p: MockupPreset, requested: str) -> bool {
+    let want = std.text.lower(requested.trim()).replace("_", "-").replace(" ", "-")
+    for v in p.variants {
+        if v == want { return true }
+    }
+    false
+}
+
+pub fn preset_uses_frame_asset(p: MockupPreset) -> bool {
+    p.category != "frame" && p.category != "browser"
+}
+
+pub fn is_valid_hex6(text: str) -> bool {
+    let t = text.trim()
+    let at: u64 = if t.starts_with("#") { 1 } else { 0 }
+    if t.len() != at + 6 { return false }
+    for i in at..at + 6 {
+        let b = t.byte(i)
+        let digit = b >= 48 && b <= 57
+        let low = std.text.ascii_lower(b)
+        let hex = low >= 97 && low <= 102
+        if !digit && !hex { return false }
+    }
+    true
+}
+
+pub fn is_valid_mockup_bg(bg: str) -> bool {
+    let t = bg.trim()
+    if find_mockup_bg(t).is_some() { return true }
+    if is_valid_hex6(t) { return true }
+    if t.starts_with("grad:") {
+        let rest = t[5..t.len()].clone()
+        let parts = rest.split(",")
+        if parts.len() < 2 || parts.len() > 3 { return false }
+        for part in parts {
+            if !is_valid_hex6(part) { return false }
+        }
+        return true
+    }
+    false
+}
+
+pub fn parse_aspect_ratio(aspect: str) -> Option<f64> {
+    match std.text.lower(aspect.trim()) {
+        "4:3" => .Some(4.0 / 3.0)
+        "16:9" => .Some(16.0 / 9.0)
+        "16:10" => .Some(16.0 / 10.0)
+        "1:1" => .Some(1.0)
+        "9:16" => .Some(9.0 / 16.0)
+        "3:2" => .Some(3.0 / 2.0)
+        _ => .None
+    }
+}
+
+pub fn is_valid_aspect(aspect: str) -> bool {
+    let a = std.text.lower(aspect.trim())
+    a == "auto" || parse_aspect_ratio(a).is_some()
+}
+
+pub fn is_valid_fit(fit: str) -> bool {
+    let f = std.text.lower(fit.trim())
+    f == "smart" || f == "fill" || f == "contain"
+}
+
+/// Human- and agent-readable guidance comparing an image's size to the chosen preset.
+pub fn mockup_fit_note(p: MockupPreset, img_w: f64, img_h: f64) -> str {
+    let iw = std.f64.round(img_w).to_i64()
+    let ih = std.f64.round(img_h).to_i64()
+    if p.screen_w == 0 || p.screen_h == 0 {
+        return "Adapts to media · ${iw} × ${ih}"
+    }
+    if img_w <= 0.0 || img_h <= 0.0 {
+        return "Recommended ${p.guidance}"
+    }
+    let target_ar = p.screen_w.to_f64() / p.screen_h.to_f64()
+    let img_ar = img_w / img_h
+    let ratio = if img_ar > target_ar { img_ar / target_ar } else { target_ar / img_ar }
+    if ratio <= 1.15 {
+        return "${p.guidance} · Native fit"
+    }
+    "Ideal ${p.guidance} · Smart-fitted"
+}
+
+/// Computes the final canvas size (in points) for a subject of `sub_w x sub_h`, adding padding
+/// and expanding cleanly to satisfy `aspect` without ever clipping the mockup.
+pub fn compute_mockup_canvas(sub_w: f64, sub_h: f64, padding: f64, aspect: str) -> (f64, f64) {
+    let pad = std.f64.max(0.0, padding)
+    let min_w = std.f64.max(64.0, sub_w + pad * 2.0)
+    let min_h = std.f64.max(64.0, sub_h + pad * 2.0)
+    let .Some(target_ar) = parse_aspect_ratio(aspect) else {
+        return (std.f64.ceil(min_w), std.f64.ceil(min_h))
+    }
+    let cur_ar = min_w / min_h
+    if cur_ar < target_ar {
+        (std.f64.ceil(min_h * target_ar), std.f64.ceil(min_h))
+    } else {
+        (std.f64.ceil(min_w), std.f64.ceil(min_w / target_ar))
+    }
+}
+
+/// 2D point for pure-Blood perspective projection.
+@derive(Copy, Eq)
+pub struct Vec2 { pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+/// Four perspective-projected corners of a `(0..w, 0..h)` rectangle (y-up) and their bounding box.
+pub struct ProjectedQuad {
+    pub tl: Vec2 = Vec2 {}
+    pub tr: Vec2 = Vec2 {}
+    pub br: Vec2 = Vec2 {}
+    pub bl: Vec2 = Vec2 {}
+    pub min_x: f64 = 0.0
+    pub min_y: f64 = 0.0
+    pub max_x: f64 = 0.0
+    pub max_y: f64 = 0.0
+}
+
+pub fn ProjectedQuad.width(q: ProjectedQuad) -> f64 { std.f64.max(1.0, q.max_x - q.min_x) }
+pub fn ProjectedQuad.height(q: ProjectedQuad) -> f64 { std.f64.max(1.0, q.max_y - q.min_y) }
+
+priv fn project_corner(
+    x: f64, y: f64, cx: f64, cy: f64,
+    sx: f64, cxr: f64, sy: f64, cyr: f64, sz: f64, czr: f64,
+    dist: f64,
+) -> Vec2 {
+    let lx = x - cx
+    let ly = y - cy
+    let lz = 0.0
+    // 1. Rotate around X (pitch): positive tilt_x leans top edge away into screen.
+    let y1 = ly * cxr - lz * sx
+    let z1 = ly * sx + lz * cxr
+    let x1 = lx
+    // 2. Rotate around Y (yaw): positive tilt_y turns right edge away into screen.
+    let x2 = x1 * cyr + z1 * sy
+    let z2 = -x1 * sy + z1 * cyr
+    let y2 = y1
+    // 3. Rotate around Z (roll): positive tilt_z rotates clockwise visually (negated in y-up).
+    let x3 = x2 * czr + y2 * sz
+    let y3 = -x2 * sz + y2 * czr
+    let z3 = z2
+    // Perspective projection with camera at z = -dist looking toward +z.
+    let denom = std.f64.max(dist * 0.25, dist + z3)
+    let k = dist / denom
+    Vec2 { x: cx + x3 * k, y: cy + y3 * k }
+}
+
+/// Projects the 4 corners of `(0..w, 0..h)` under 3D Euler tilt angles (in degrees).
+pub fn project_quad(w: f64, h: f64, rx_deg: f64, ry_deg: f64, rz_deg: f64) -> ProjectedQuad {
+    let deg = std.f64.PI / 180.0
+    let rx = std.f64.clamp(rx_deg, -45.0, 45.0) * deg
+    let ry = std.f64.clamp(ry_deg, -45.0, 45.0) * deg
+    let rz = std.f64.clamp(rz_deg, -30.0, 30.0) * deg
+    let cx = w * 0.5
+    let cy = h * 0.5
+    let dist = std.f64.max(w, h) * 2.4
+    let sx = std.f64.sin(rx)
+    let cxr = std.f64.cos(rx)
+    let sy = std.f64.sin(ry)
+    let cyr = std.f64.cos(ry)
+    let sz = std.f64.sin(rz)
+    let czr = std.f64.cos(rz)
+
+    let tl = project_corner(0.0, h, cx, cy, sx, cxr, sy, cyr, sz, czr, dist)
+    let tr = project_corner(w, h, cx, cy, sx, cxr, sy, cyr, sz, czr, dist)
+    let br = project_corner(w, 0.0, cx, cy, sx, cxr, sy, cyr, sz, czr, dist)
+    let bl = project_corner(0.0, 0.0, cx, cy, sx, cxr, sy, cyr, sz, czr, dist)
+
+    let min_x = std.f64.min(std.f64.min(tl.x, tr.x), std.f64.min(br.x, bl.x))
+    let max_x = std.f64.max(std.f64.max(tl.x, tr.x), std.f64.max(br.x, bl.x))
+    let min_y = std.f64.min(std.f64.min(tl.y, tr.y), std.f64.min(br.y, bl.y))
+    let max_y = std.f64.max(std.f64.max(tl.y, tr.y), std.f64.max(br.y, bl.y))
+
+    ProjectedQuad { tl, tr, br, bl, min_x, min_y, max_x, max_y }
+}
+
+pub fn has_tilt(m: MockupSpec) -> bool {
+    std.f64.abs(m.tilt_x) > 0.05 || std.f64.abs(m.tilt_y) > 0.05 || std.f64.abs(m.tilt_z) > 0.05
+}
+
+// ---- OCR -> Smart browser URL default ----
+
+priv const KNOWN_TLDS: [str; 12] = [
+    ".com", ".app", ".io", ".dev", ".so", ".ai", ".org", ".net", ".co", ".gg", ".me", ".xyz",
+]
+
+priv fn strip_punct(word: str) -> str {
+    let t = word.trim()
+    while !t.is_empty() {
+        let b = t.byte(0)
+        if b == 40 || b == 91 || b == 34 || b == 39 || b == 60 { t = t[1..t.len()].clone() } else { break }
+    }
+    while !t.is_empty() {
+        let b = t.byte(t.len() - 1)
+        if b == 41 || b == 93 || b == 34 || b == 39 || b == 62 || b == 44 || b == 46 || b == 59 || b == 58 {
+            t = t[0..t.len() - 1].clone()
+        } else { break }
+    }
+    t
+}
+
+priv fn looks_like_url_token(tok: str) -> str {
+    let clean = strip_punct(tok)
+    let low = std.text.lower(clean)
+    if low.starts_with("https://") { clean = clean[8..clean.len()].clone(); low = low[8..low.len()].clone() }
+    else if low.starts_with("http://") { clean = clean[7..clean.len()].clone(); low = low[7..low.len()].clone() }
+    if low.starts_with("localhost:") { return clean }
+    let host = low.split("/")[0].clone()
+    if host.len() < 4 || host.contains(" ") || !host.contains(".") { return "" }
+    // Ignore file names like Lancet.png or index.html
+    if host.ends_with(".png") || host.ends_with(".jpg") || host.ends_with(".jpeg") || host.ends_with(".webp") || host.ends_with(".svg") || host.ends_with(".blood") || host.ends_with(".js") || host.ends_with(".ts") {
+        return ""
+    }
+    for tld in KNOWN_TLDS {
+        if host.ends_with(tld) && host.len() > tld.len() + 1 {
+            if clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
+            return clean
+        }
+    }
+    ""
+}
+
+priv fn slug_word(word: str) -> str {
+    let out = ""
+    let low = std.text.lower(word)
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+            out.push(low[i..i + 1])
+        }
+    }
+    out
+}
+
+/// Derives a realistic default browser URL from OCR text lines found in a screenshot.
+/// Prefers explicit domains/URLs; otherwise turns the cleanest prominent title/brand word into `<name>.app`.
+pub fn guess_browser_url(lines: [str]) -> str {
+    // Pass 1: find an explicit URL / domain anywhere in the recognized text.
+    for line in lines {
+        for tok in line.split(" ") {
+            let u = looks_like_url_token(tok)
+            if !u.is_empty() { return u }
+        }
+    }
+    // Pass 2: pick the best clean brand / window title word (e.g. "Lancet.png" -> "lancet.app").
+    for line in lines {
+        let trimmed = line.trim()
+        if trimmed.len() < 3 || trimmed.len() > 40 { continue }
+        for tok in trimmed.split(" ") {
+            let base = tok.split(".")[0].clone()
+            let slug = slug_word(base)
+            if slug.len() >= 3 && slug.len() <= 18 {
+                let first = slug.byte(0)
+                if first >= 97 && first <= 122 {
+                    if slug != "the" && slug != "and" && slug != "for" && slug != "with" && slug != "from" && slug != "file" && slug != "edit" && slug != "view" && slug != "help" && slug != "window" {
+                        return "$slug.app"
+                    }
+                }
+            }
+        }
+    }
+    ""
+}

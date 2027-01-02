@@ -195,6 +195,9 @@ pub fn cg_of(img: u64) -> u64 needs { Mac } { msg3(img, c"CGImageForProposedRect
 pub fn draw_image(img: u64, into: Rect, from: Rect, op: u64) needs { Mac } {
     let _ = Mac.r2m1d1(img, sel(c"drawInRect:fromRect:operation:fraction:"), into, from, op, 1.0)
 }
+pub fn draw_image_alpha(img: u64, into: Rect, from: Rect, op: u64, alpha: f64) needs { Mac } {
+    let _ = Mac.r2m1d1(img, sel(c"drawInRect:fromRect:operation:fraction:"), into, from, op, alpha)
+}
 /// An image that draws itself on demand: `draw(block, rect) -> BOOL`.
 pub fn image_drawn(size: Pt, draw: u64, context: u64) -> u64 needs { Mac } {
     Mac.p1m2(cls(c"NSImage"), sel(c"imageWithSize:flipped:drawingHandler:"), size, 0, block(draw, context))

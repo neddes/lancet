@@ -5,7 +5,7 @@ namespace lancet
 
 /// What to open once the reply is out.
 @derive(Copy)
-priv enum Show { Nothing, Editor(u64, f64), Prefs(u64) }
+priv enum Show { Nothing, Editor(u64, f64), MockupEditor(u64, f64, u64), Prefs(u64) }
 
 priv struct Reply {
     pub code: u8 = 1
@@ -394,6 +394,115 @@ priv fn recognize(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     Reply { code: 0, text }
 }
 
+@derive(std.Json)
+priv struct MockupReply {
+    pub ok: bool = true
+    pub path: str = ""
+    pub copied: bool = false
+    pub width_pt: i64 = 0
+    pub height_pt: i64 = 0
+    pub scale: f64 = 1.0
+    pub preset: str = ""
+    pub variant: str = ""
+    pub bg: str = ""
+    pub layout: str = ""
+    pub guidance: str = ""
+    pub fit_note: str = ""
+}
+
+priv fn list_mockups(req: CliRequest) -> Reply {
+    if req.json_out { return Reply { code: 0, text: json_reply(mockup_catalog()) } }
+    let out = "Mockup Presets (use with --device / --browser):\n"
+    for p in mockup_presets() {
+        let vars = ""
+        for v in p.variants { vars.push(if vars.is_empty() { v } else { ", $v" }) }
+        let var_col = if vars.is_empty() { "" } else { "  [$vars]" }
+        out.push("  ${pad(p.id, 18, false)}  ${pad(p.category, 9, false)}  ${pad(p.name, 20, false)}  ${pad(p.guidance, 16, false)}$var_col\n")
+    }
+    out.push("\nBackgrounds (--bg <name|#RRGGBB|grad:#A,#B>):\n  ")
+    let bgs = mockup_backgrounds()
+    for i in 0..bgs.len() {
+        if i > 0 { out.push(", ") }
+        out.push(bgs[i].id)
+    }
+    out.push("\n\nLayouts (--layout):\n  ")
+    let lays = mockup_layouts()
+    for i in 0..lays.len() {
+        if i > 0 { out.push(", ") }
+        out.push(lays[i].id)
+    }
+    out.push("\n\nAspects (--aspect):\n  auto, 4:3, 16:9, 16:10, 1:1, 9:16, 3:2\n")
+    Reply { code: 0, text: out }
+}
+
+priv fn run_mockup(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
+    if req.mockup_list { return list_mockups(req) }
+    let src = image_file(req.target_path)
+    let size = if src == 0 { Pt {} } else { image_size(src) }
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return failed("cannot read image ${req.target_path}")
+    }
+    let scale = 1.0
+    let reps = msg(src, c"representations")
+    for i in 0..count(reps) {
+        let wide = msg(at(reps, i), c"pixelsWide")
+        if wide > 0 {
+            scale = std.f64.max(1.0, wide.to_f64() / size.x)
+            break
+        }
+    }
+    let spec = req.mockup.clone()
+    let p = find_mockup_preset(spec.preset) ?? fallback_preset()
+    spec.preset = p.id.clone()
+    spec.variant = resolve_variant(p, spec.variant)
+    // Auto-detect browser URL via Apple Vision OCR when --url wasn't specified.
+    if p.category == "browser" {
+        if spec.url == "none" {
+            spec.url = ""
+        } else if spec.url.is_empty() {
+            spec.url = detect_mockup_url(src)
+        }
+    }
+    let img = render_mockup_image(src, scale, spec)
+    if img == 0 { return failed("failed to render mockup") }
+
+    if req.copy {
+        if on_main_thread() {
+            let _ = copy_image(img, scale)
+        } else {
+            on_main_now(Mac.copy_image_cb().raw(), array([img, boxed(scale)]))
+        }
+    }
+    let saved = ""
+    if !req.out_path.is_empty() {
+        saved = save_image(img, scale, req.out_path)
+        if saved.is_empty() { return failed("failed to write ${req.out_path}") }
+    } else if !req.copy && !req.open_editor {
+        saved = save_image(img, scale, "")
+    }
+    let out = Reply { code: 0 }
+    if req.json_out {
+        let out_size = image_size(img)
+        out.text = json_reply(MockupReply {
+            path: saved.clone()
+            copied: req.copy
+            width_pt: round_i64(out_size.x)
+            height_pt: round_i64(out_size.y)
+            scale
+            preset: spec.preset.clone()
+            variant: spec.variant.clone()
+            bg: spec.bg.clone()
+            layout: spec.layout.clone()
+            guidance: p.guidance.clone()
+            fit_note: mockup_fit_note(p, size.x * scale, size.y * scale)
+        })
+    } else if !saved.is_empty() {
+        out.text = "$saved\n"
+    }
+    if req.open_editor { out.show = .MockupEditor(src, scale, ns(std.json.encode(spec))) }
+    out
+}
+
 priv fn annotate(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     let src = image_file(req.target_path)
     let size = if src == 0 { Pt {} } else { image_size(src) }
@@ -422,6 +531,7 @@ priv fn run_request(req: CliRequest) -> Reply needs { Mac, macui.AppKit } {
     let looks = c == "window" || c == "fullscreen" || c == "area" || c == "scrolling" || c == "ocr" && req.target_path.is_empty()
     let out = if looks && screen_locked() { failed("the screen is locked, so there is nothing to capture (unlock the Mac and try again)") }
         else if c == "annotate" { annotate(req) }
+        else if c == "mockup" { run_mockup(req) }
         else if c == "windows" { list_windows(req) }
         else if c == "window" { shoot_app_window(req) }
         else if c == "fullscreen" || c == "area" { shoot_display(req) }
@@ -447,6 +557,15 @@ pub fn lc_show_editor(b: u64) {
     provide { Mac, macui.AppKit } {
         let pair = captured(b)
         open_editor(first(pair), num(last(pair), c"doubleValue"))
+    }
+}
+@c_fn("lc_show_mockup_editor")
+pub fn lc_show_mockup_editor(b: u64) {
+    provide { Mac, macui.AppKit } {
+        let triple = captured(b)
+        let raw = text_of(at(triple, 2))
+        let spec = std.json.decode<MockupSpec>(raw) catch { std.json.Bad { .. } => default_mockup_spec() }
+        open_editor_mockup(at(triple, 0), num(at(triple, 1), c"doubleValue"), spec)
     }
 }
 @c_fn("lc_show_prefs")
@@ -477,10 +596,50 @@ pub fn answer_request(raw: [u8]) -> (u8, Vec<u8>) needs { Mac, macui.AppKit } {
     match r.show {
         .Nothing => {}
         .Editor(img, scale) => on_main(Mac.show_editor_cb().raw(), array([img, boxed(scale)]))
+        .MockupEditor(img, scale, spec_ns) => on_main(Mac.show_mockup_editor_cb().raw(), array([img, boxed(scale), spec_ns]))
         .Prefs(tab) => on_main(Mac.show_prefs_cb().raw(), boxed_int(tab))
     }
     Mac.pool_pop(pool)
     (r.code, std.bytes.of_str(r.text))
+}
+
+/// Checks GitHub Releases and installs the latest prebuilt Lancet.app (macOS arm64).
+pub fn run_update(check_only: bool) -> u8 needs { Mac, macui.AppKit, std.sys.Stdio } {
+    let pool = Mac.pool_push()
+    let mode = if check_only { "--check" } else { "" }
+    let script = r#"set -euo pipefail
+CUR="$1"
+MODE="${2:-}"
+API="https://api.github.com/repos/neddes/lancet/releases/latest"
+TAG="$(curl -fsSL -H "Accept: application/vnd.github+json" "$API" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+if [ -z "$TAG" ]; then
+  echo "lancet: could not determine latest release from GitHub" >&2
+  exit 1
+fi
+LATEST="${TAG#v}"
+if [ "$LATEST" = "$CUR" ]; then
+  echo "Lancet $CUR is already up to date."
+  exit 0
+fi
+echo "Update available: $CUR -> $LATEST"
+if [ "$MODE" = "--check" ]; then
+  echo "Run 'lancet update' to install $LATEST."
+  exit 0
+fi
+curl -fsSL https://lancet.dev/install.sh | bash
+"#
+    let t = new(c"NSTask")
+    call1(t, c"setExecutableURL:", msg1(cls(c"NSURL"), c"fileURLWithPath:", lit(c"/bin/bash")))
+    call1(t, c"setArguments:", array([lit(c"-c"), ns(script), lit(c"lancet-update"), ns(LANCET_VERSION), ns(mode)]))
+    let code: u8 = 1
+    if Mac.b1(t, sel(c"launchAndReturnError:"), 0) {
+        call(t, c"waitUntilExit")
+        code = Mac.i0(t, sel(c"terminationStatus")).to_u8()
+    } else {
+        let _ = write_stdout("lancet: failed to start updater\n")
+    }
+    Mac.pool_pop(pool)
+    code
 }
 
 // ---- In a process of its own ----
@@ -501,6 +660,10 @@ pub fn run_cli(req: CliRequest) -> u8 needs { Mac, macui.AppKit, std.sys.Stdio }
         .Nothing => waiting = false
         .Editor(img, scale) => {
             open_editor(img, scale)
+        }
+        .MockupEditor(img, scale, spec_ns) => {
+            let spec = std.json.decode<MockupSpec>(text_of(spec_ns)) catch { std.json.Bad { .. } => default_mockup_spec() }
+            open_editor_mockup(img, scale, spec)
         }
         .Prefs(tab) => {
             show_prefs(tab)

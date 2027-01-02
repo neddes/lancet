@@ -29,6 +29,10 @@ pub struct Canvas {
     pub edged: bool = false
     /// What the backdrop tool puts around the picture.
     pub framing: Frame = .Wallpaper
+    /// Last mockup configuration so toggling Mockup Studio remembers your choices.
+    pub mockup_draft: MockupSpec = default_mockup_spec()
+    /// True while dragging a mockup slider so preview renders at ultra-fast interactive resolution.
+    pub mockup_scrubbing: bool = false
     /// Only a click on an existing mark selects it. Placement leaves the picture clear.
     pub selected: Option<u64> = .None
     pub counter: i64 = 1
@@ -120,6 +124,12 @@ pub fn replace_image(v: u64, image: u64) needs { Mac, macui.AppKit } {
     c.scene.marks = []
     c.selected = .None
     c.scene.frame = .None
+    c.scene.mockup.preset = ""
+    set_prop(v, c"lcSubKey", 0)
+    set_prop(v, c"lcSubRep", 0)
+    set_prop(v, c"lcSrcRep", 0)
+    set_prop(v, c"lcMockupKey", 0)
+    set_prop(v, c"lcMockupImg", 0)
     forget(v)
     keep(v, move c)
     refresh_tools(prop(v, c"lcEditor"))
@@ -265,9 +275,71 @@ pub fn canvas_room(v: u64) -> Rect needs { Mac, macui.AppKit } {
     let b = bounds(v)
     rect(EDGE, DOCK_ROOM, b.w - EDGE * 2.0, b.h - DOCK_ROOM - EDGE)
 }
+/// Cached 1x RGBA bitmap of the active mockup source image (for instant Extend BG edge sampling).
+pub fn mockup_src_rep(v: u64) -> u64 needs { Mac, macui.AppKit } {
+    let hit = prop(v, c"lcSrcRep")
+    if hit != 0 { return hit }
+    let c = canvas(v)
+    let src = mockup_source_image(c.scene)
+    if src == 0 { return 0 }
+    let sz = image_size(src)
+    let rep = first(msg(resample(src, Rect {}, sz, 1.0, false), c"representations"))
+    if rep != 0 { set_prop(v, c"lcSrcRep", rep) }
+    rep
+}
+
+/// Whether the canvas is currently displaying the live rendered mockup rather than raw screenshot editing.
+pub fn canvas_shows_mockup(c: Canvas) -> bool {
+    mockup_active(c.scene.mockup) && (c.tool == .Mockup || (c.tool == .Select && c.scene.marks.is_empty()))
+}
+
+priv fn mockup_preview(v: u64, c: Canvas) -> u64 needs { Mac, macui.AppKit } {
+    let m = c.scene.mockup
+    let max_px = if c.mockup_scrubbing { 720.0 } else { 1400.0 }
+    let key = "${std.json.encode(m)}|${c.scene.marks.len()}|${c.scene.image}|${round_i64(max_px)}"
+    let cached_key = prop(v, c"lcMockupKey")
+    let cached_img = prop(v, c"lcMockupImg")
+    if cached_img != 0 && cached_key != 0 && text_of(cached_key) == key {
+        return cached_img
+    }
+    // Level 1 cache: un-tilted subject bitmap (rebuilt only when device/variant/url/radius/fit/marks/source change).
+    let sub_key = "${m.preset}|${m.variant}|${m.url}|${round_i64(m.radius)}|${m.hide_outer_bg}|${m.fit}|${c.scene.marks.len()}|${c.scene.image}"
+    let sub_rep = prop(v, c"lcSubRep")
+    let sub_size = pt(real(v, c"lcSubW"), real(v, c"lcSubH"))
+    let prev_sub_key = prop(v, c"lcSubKey")
+    if sub_rep == 0 || prev_sub_key == 0 || text_of(prev_sub_key) != sub_key {
+        let content = render_content(c.scene)
+        // Build subject at crisp 1.5x preview scale (full Retina is used on export/copy/save).
+        let (rep, sz) = build_mockup_subject(content, std.f64.min(c.scene.scale, 1.5), m)
+        sub_rep = rep
+        sub_size = sz
+        if sub_rep != 0 {
+            set_prop(v, c"lcSubKey", ns(sub_key))
+            set_prop(v, c"lcSubRep", sub_rep)
+            set_real(v, c"lcSubW", sz.x)
+            set_real(v, c"lcSubH", sz.y)
+        }
+    }
+    if sub_rep == 0 { return 0 }
+    let src_rep = if std.text.lower(m.bg.trim()) == "match" || std.text.lower(m.bg.trim()) == "extend" {
+        mockup_src_rep(v)
+    } else { 0 }
+    // Level 2: ultra-fast pure Blood warp + background + shadow (~2-4ms while dragging sliders!).
+    let img = compose_mockup_from_subject(sub_rep, sub_size, src_rep, c.scene.scale, max_px, m)
+    if img != 0 {
+        set_prop(v, c"lcMockupKey", ns(key))
+        set_prop(v, c"lcMockupImg", img)
+    }
+    img
+}
+
 /// Where the picture sits in the view: in the middle of the room there is, or scrolled when it is larger.
 priv fn picture_rect(v: u64, c: Canvas) -> Rect needs { Mac, macui.AppKit } {
-    let s = scene_size(c.scene)
+    let s = if canvas_shows_mockup(c) { scene_size(c.scene) } else {
+        let base = if c.scene.image == 0 { pt(640.0, 480.0) } else { image_size(c.scene.image) }
+        let pad = if c.scene.frame == .None { 0.0 } else { FRAME_PAD * 2.0 }
+        pt(base.x + pad, base.y + pad)
+    }
     let room = canvas_room(v)
     let w = s.x * c.zoom
     let h = s.y * c.zoom
@@ -345,9 +417,14 @@ pub fn lc_canvas_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
         Mac.rect_fill_op(r, OVER)
         restore_state()
 
-        scene_begin(c.scene, pt(r.x, r.y), c.zoom)
-        draw_handles(c)
-        scene_end()
+        if canvas_shows_mockup(c) {
+            let preview = mockup_preview(this, c)
+            if preview != 0 { draw_image(preview, r, Rect {}, OVER) }
+        } else {
+            scene_begin(c.scene, pt(r.x, r.y), c.zoom)
+            draw_handles(c)
+            scene_end()
+        }
 
         stroke_with(white(1.0, 0.10))
         let edge = rect_path(r.inset(0.5, 0.5))
@@ -637,7 +714,7 @@ priv fn press(v: u64, event: u64) needs { Mac, macui.AppKit } {
     c.selected = .None
     let fresh = Mark { kind: c.tool, from: p, to: p, color: c.color, stroke: c.stroke, filled: false }
     match c.tool {
-        .Select | .Backdrop => {
+        .Select | .Backdrop | .Mockup => {
             if scroll_by(v, mut c, 0.0, 0.0) {
                 c.grab = .Some(event_point(v, event))
                 call(msg(cls(c"NSCursor"), c"closedHandCursor"), c"set")
@@ -787,6 +864,7 @@ priv fn tool_for(key: str) -> Option<ToolKind> {
         "d" => .Measure
         "r" => .Rect
         "f" => .Backdrop
+        "u" => .Mockup
         "p" => .Pen
         "m" => .Magnifier
         "b" => .Blur

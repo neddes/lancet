@@ -78,7 +78,12 @@ priv fn commands(mut v: web.View<web.NoMsg>) {
   <span class="c-flag">--measure</span> 420,420 \
   <span class="c-flag">-o</span> annotated.png <span class="c-flag">--json</span>
 
-<span class="c-dim"># 4. Read text and QR codes, and where they are</span>
+<span class="c-dim"># 4. Wrap in a browser or device mockup with background &amp; 3D tilt</span>
+<span class="c-cmd">lancet</span> mockup win.png \
+  <span class="c-flag">--device</span> macbook-pro-14 <span class="c-flag">--bg</span> shots <span class="c-flag">--layout</span> tilt-left \
+  <span class="c-flag">-o</span> mockup.png <span class="c-flag">--json</span>
+
+<span class="c-dim"># 5. Read text and QR codes, and where they are</span>
 <span class="c-cmd">lancet</span> ocr screen.png <span class="c-flag">--json</span></pre>
         </div>
 

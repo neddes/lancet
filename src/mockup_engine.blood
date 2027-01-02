@@ -1,0 +1,672 @@
+namespace lancet
+
+// Pure Blood mockup compositor: fast gradient / wallpaper / screenshot-edge-extending background,
+// downsampled separable box-blur shadow, and incremental inverse-homography 3D perspective warp
+// with bilinear filtering. Zero CoreImage/GPU stalls; compiled straight to native ARM64.
+
+priv fn clamp_u8(v: f64) -> u8 {
+    if v <= 0.0 { return 0 }
+    if v >= 255.0 { return 255 }
+    v.to_u64().to_u8()
+}
+
+priv fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+priv fn max_u64(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+
+/// Samples top, middle, and bottom border pixels of an RGBA image to extract a seamless
+/// 3-stop edge color palette `(r1,g1,b1, r2,g2,b2, r3,g3,b3)` for extending the screenshot's own background.
+pub fn extract_edge_palette(rgba: [u8], w: u32, h: u32) -> [u8; 9] {
+    if w == 0 || h == 0 || rgba.len() < w.to_u64() * h.to_u64() * 4 {
+        return [30, 32, 42, 30, 32, 42, 30, 32, 42]
+    }
+    let ww = w.to_u64()
+    let hh = h.to_u64()
+    let stride = ww * 4
+    let step_x = max_u64(1, ww / 48)
+    let step_y = max_u64(1, hh / 48)
+
+    // Top band (rows 0..min(6, hh))
+    let tr: u64 = 0
+    let tg: u64 = 0
+    let tb: u64 = 0
+    let tn: u64 = 0
+    let top_rows = min_u64(hh, 6)
+    for y in 0..top_rows {
+        let row = y * stride
+        let x: u64 = 0
+        while x < ww {
+            let p = row + x * 4
+            if rgba[p + 3] > 200 {
+                tr += rgba[p].to_u64()
+                tg += rgba[p + 1].to_u64()
+                tb += rgba[p + 2].to_u64()
+                tn += 1
+            }
+            x += step_x
+        }
+    }
+
+    // Bottom band (last 6 rows)
+    let br: u64 = 0
+    let bg: u64 = 0
+    let bb: u64 = 0
+    let bn: u64 = 0
+    let bot_y0 = if hh > 6 { hh - 6 } else { 0 }
+    for y in bot_y0..hh {
+        let row = y * stride
+        let x: u64 = 0
+        while x < ww {
+            let p = row + x * 4
+            if rgba[p + 3] > 200 {
+                br += rgba[p].to_u64()
+                bg += rgba[p + 1].to_u64()
+                bb += rgba[p + 2].to_u64()
+                bn += 1
+            }
+            x += step_x
+        }
+    }
+
+    // Left + right edges for middle tone
+    let mr: u64 = 0
+    let mg: u64 = 0
+    let mb: u64 = 0
+    let mn: u64 = 0
+    let y: u64 = 0
+    let right_x = if ww > 3 { ww - 3 } else { 0 }
+    while y < hh {
+        let row = y * stride
+        for ex in [min_u64(2, ww - 1), right_x] {
+            let p = row + ex * 4
+            if rgba[p + 3] > 200 {
+                mr += rgba[p].to_u64()
+                mg += rgba[p + 1].to_u64()
+                mb += rgba[p + 2].to_u64()
+                mn += 1
+            }
+        }
+        y += step_y
+    }
+
+    let r1: u8 = if tn > 0 { (tr / tn).to_u8() } else { 30 }
+    let g1: u8 = if tn > 0 { (tg / tn).to_u8() } else { 32 }
+    let b1: u8 = if tn > 0 { (tb / tn).to_u8() } else { 42 }
+
+    let r3: u8 = if bn > 0 { (br / bn).to_u8() } else { r1 }
+    let g3: u8 = if bn > 0 { (bg / bn).to_u8() } else { g1 }
+    let b3: u8 = if bn > 0 { (bb / bn).to_u8() } else { b1 }
+
+    let r2: u8 = if mn > 0 { (mr / mn).to_u8() } else { ((r1.to_u64() + r3.to_u64()) / 2).to_u8() }
+    let g2: u8 = if mn > 0 { (mg / mn).to_u8() } else { ((g1.to_u64() + g3.to_u64()) / 2).to_u8() }
+    let b2: u8 = if mn > 0 { (mb / mn).to_u8() } else { ((b1.to_u64() + b3.to_u64()) / 2).to_u8() }
+
+    [r1, g1, b1, r2, g2, b2, r3, g3, b3]
+}
+
+@export("bs_core_extract_edge_palette")
+pub fn bs_core_extract_edge_palette(rgba: [u8], w: u32, h: u32, mut out: [u8]) -> i32 {
+    if out.len() < 9 { return 0 }
+    let p = extract_edge_palette(rgba, w, h)
+    for i in 0u64..9 { out[i] = p[i] }
+    1
+}
+
+// ---- Background fill (pure Blood) ----
+
+priv fn fill_background(
+    mut out: [u8],
+    out_w: u64,
+    out_h: u64,
+    bg_kind: i32,
+    c1_r: u8, c1_g: u8, c1_b: u8,
+    c2_r: u8, c2_g: u8, c2_b: u8,
+    c3_r: u8, c3_g: u8, c3_b: u8,
+    angle_deg: f64,
+    wp_rgba: [u8],
+    wp_w: u32,
+    wp_h: u32,
+) {
+    let total = out_w * out_h * 4
+    // 0 = transparent
+    if bg_kind == 0 {
+        let i: u64 = 0
+        while i < total {
+            out[i] = 0
+            out[i + 1] = 0
+            out[i + 2] = 0
+            out[i + 3] = 0
+            i += 4
+        }
+        return
+    }
+    // 1 = solid
+    if bg_kind == 1 {
+        let i: u64 = 0
+        while i < total {
+            out[i] = c1_r
+            out[i + 1] = c1_g
+            out[i + 2] = c1_b
+            out[i + 3] = 255
+            i += 4
+        }
+        return
+    }
+    // 3 = wallpaper aspect-fill (if available; otherwise falls through to gradient)
+    if bg_kind == 3 && wp_w > 0 && wp_h > 0 && wp_rgba.len() >= wp_w.to_u64() * wp_h.to_u64() * 4 {
+        let wpw = wp_w.to_u64()
+        let wph = wp_h.to_u64()
+        let ow_f = out_w.to_f64()
+        let oh_f = out_h.to_f64()
+        let scale = std.f64.max(ow_f / wpw.to_f64(), oh_f / wph.to_f64())
+        let inv_scale = 1.0 / scale
+        let off_x = (wpw.to_f64() * scale - ow_f) * 0.5
+        let off_y = (wph.to_f64() * scale - oh_f) * 0.5
+        let x_map = Vec.filled<u64>(out_w, 0)
+        for x in 0..out_w {
+            let sxf = (x.to_f64() + off_x) * inv_scale
+            let sx = if sxf <= 0.0 { 0u64 } else { min_u64(wpw - 1, sxf.to_u64()) }
+            x_map[x] = sx * 4
+        }
+        let wp_stride = wpw * 4
+        let out_stride = out_w * 4
+        for y in 0..out_h {
+            let syf = (y.to_f64() + off_y) * inv_scale
+            let sy = if syf <= 0.0 { 0u64 } else { min_u64(wph - 1, syf.to_u64()) }
+            let srow = sy * wp_stride
+            let drow = y * out_stride
+            let x: u64 = 0
+            let d = drow
+            while x < out_w {
+                let s = srow + x_map[x]
+                out[d] = wp_rgba[s]
+                out[d + 1] = wp_rgba[s + 1]
+                out[d + 2] = wp_rgba[s + 2]
+                out[d + 3] = 255
+                d += 4
+                x += 1
+            }
+        }
+        return
+    }
+    // 2 (or fallback) = smooth 3-stop linear gradient matching NSGradient angle (y-down buffer, angle CCW from +X in y-up).
+    let rad = angle_deg * std.f64.PI / 180.0
+    let dx = std.f64.cos(rad)
+    let dy = -std.f64.sin(rad)
+    // Precompute a 512-entry RGB LUT for 3-stop gradient (zero floats per pixel!)
+    let lut_r = Vec.filled<u8>(513, 0)
+    let lut_g = Vec.filled<u8>(513, 0)
+    let lut_b = Vec.filled<u8>(513, 0)
+    for i in 0u64..513 {
+        let t = i.to_f64() / 512.0
+        if t <= 0.5 {
+            let k = t * 2.0
+            lut_r[i] = clamp_u8(c1_r.to_f64() + (c2_r.to_f64() - c1_r.to_f64()) * k)
+            lut_g[i] = clamp_u8(c1_g.to_f64() + (c2_g.to_f64() - c1_g.to_f64()) * k)
+            lut_b[i] = clamp_u8(c1_b.to_f64() + (c2_b.to_f64() - c1_b.to_f64()) * k)
+        } else {
+            let k = (t - 0.5) * 2.0
+            lut_r[i] = clamp_u8(c2_r.to_f64() + (c3_r.to_f64() - c2_r.to_f64()) * k)
+            lut_g[i] = clamp_u8(c2_g.to_f64() + (c3_g.to_f64() - c2_g.to_f64()) * k)
+            lut_b[i] = clamp_u8(c2_b.to_f64() + (c3_b.to_f64() - c2_b.to_f64()) * k)
+        }
+    }
+    let inv_w = 1.0 / std.f64.max(1.0, (out_w - 1).to_f64())
+    let inv_h = 1.0 / std.f64.max(1.0, (out_h - 1).to_f64())
+    // Normalize projection range across [0..1] x [0..1]
+    let p_min = std.f64.min(0.0, dx) + std.f64.min(0.0, dy)
+    let p_max = std.f64.max(0.0, dx) + std.f64.max(0.0, dy)
+    let p_span = std.f64.max(0.0001, p_max - p_min)
+    let step_x = (dx * inv_w / p_span) * 512.0
+    let step_y = (dy * inv_h / p_span) * 512.0
+    let base_t = (-p_min / p_span) * 512.0
+
+    let out_stride = out_w * 4
+    for y in 0..out_h {
+        let row_t = base_t + y.to_f64() * step_y
+        let d = y * out_stride
+        let x: u64 = 0
+        let t = row_t
+        while x < out_w {
+            let idx = if t <= 0.0 { 0u64 } else if t >= 512.0 { 512u64 } else { t.to_u64() }
+            out[d] = lut_r[idx]
+            out[d + 1] = lut_g[idx]
+            out[d + 2] = lut_b[idx]
+            out[d + 3] = 255
+            d += 4
+            t += step_x
+            x += 1
+        }
+    }
+}
+
+// ---- Exact 3x3 inverse homography solver ----
+
+/// Solves 8x8 linear system `A x = b` via Gaussian elimination with partial pivoting.
+/// Maps destination pixel `(x, y)` (top-left y-down) to unit square `(u, v)` (top-left y-down).
+pub fn solve_inv_homography(
+    tl_x: f64, tl_y: f64,
+    tr_x: f64, tr_y: f64,
+    br_x: f64, br_y: f64,
+    bl_x: f64, bl_y: f64,
+) -> [f64; 9] {
+    // 4 point correspondences: dst (x,y) -> src (u,v) in {(0,0), (1,0), (1,1), (0,1)}
+    let xs: [f64; 4] = [tl_x, tr_x, br_x, bl_x]
+    let ys: [f64; 4] = [tl_y, tr_y, br_y, bl_y]
+    let us: [f64; 4] = [0.0, 1.0, 1.0, 0.0]
+    let vs: [f64; 4] = [0.0, 0.0, 1.0, 1.0]
+
+    // Augmented 8x9 matrix stored flat.
+    let m = Vec.filled<f64>(72, 0.0)
+    for i in 0u64..4 {
+        let x = xs[i]
+        let y = ys[i]
+        let u = us[i]
+        let v = vs[i]
+        let r0 = (i * 2) * 9
+        m[r0 + 0] = x
+        m[r0 + 1] = y
+        m[r0 + 2] = 1.0
+        m[r0 + 6] = -u * x
+        m[r0 + 7] = -u * y
+        m[r0 + 8] = u
+        let r1 = (i * 2 + 1) * 9
+        m[r1 + 3] = x
+        m[r1 + 4] = y
+        m[r1 + 5] = 1.0
+        m[r1 + 6] = -v * x
+        m[r1 + 7] = -v * y
+        m[r1 + 8] = v
+    }
+
+    for col in 0u64..8 {
+        let piv = col
+        let best = std.f64.abs(m[col * 9 + col])
+        for r in (col + 1)..8 {
+            let val = std.f64.abs(m[r * 9 + col])
+            if val > best {
+                best = val
+                piv = r
+            }
+        }
+        if best < 0.000000000001 {
+            return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        }
+        if piv != col {
+            for k in col..9 {
+                let tmp = m[col * 9 + k]
+                m[col * 9 + k] = m[piv * 9 + k]
+                m[piv * 9 + k] = tmp
+            }
+        }
+        let inv_diag = 1.0 / m[col * 9 + col]
+        for k in col..9 { m[col * 9 + k] = m[col * 9 + k] * inv_diag }
+        for r in 0u64..8 {
+            if r == col { continue }
+            let factor = m[r * 9 + col]
+            if factor == 0.0 { continue }
+            for k in col..9 {
+                m[r * 9 + k] = m[r * 9 + k] - factor * m[col * 9 + k]
+            }
+        }
+    }
+    [
+        m[0 * 9 + 8], m[1 * 9 + 8], m[2 * 9 + 8],
+        m[3 * 9 + 8], m[4 * 9 + 8], m[5 * 9 + 8],
+        m[6 * 9 + 8], m[7 * 9 + 8], 1.0,
+    ]
+}
+
+// ---- Fast downsampled 2-pass separable box-blur shadow ----
+
+priv fn box_blur_u8(src: [u8], mut dst: [u8], w: u64, h: u64, r: u64) {
+    if w == 0 || h == 0 || r == 0 {
+        for i in 0..min_u64(src.len(), dst.len()) { dst[i] = src[i] }
+        return
+    }
+    let tmp = Vec.filled<u8>(w * h, 0)
+    let span = r * 2 + 1
+    // Horizontal pass
+    for y in 0..h {
+        let row = y * w
+        let sum: u64 = 0
+        for k in 0..r { sum += src[row].to_u64() }
+        for k in 0..=r { sum += src[row + min_u64(w - 1, k)].to_u64() }
+        for x in 0..w {
+            tmp[row + x] = (sum / span).to_u8()
+            let add_x = min_u64(w - 1, x + r + 1)
+            let sub_x = if x >= r { x - r } else { 0 }
+            sum = sum + src[row + add_x].to_u64() - src[row + sub_x].to_u64()
+        }
+    }
+    // Vertical pass
+    for x in 0..w {
+        let sum: u64 = 0
+        for k in 0..r { sum += tmp[x].to_u64() }
+        for k in 0..=r { sum += tmp[min_u64(h - 1, k) * w + x].to_u64() }
+        for y in 0..h {
+            dst[y * w + x] = (sum / span).to_u8()
+            let add_y = min_u64(h - 1, y + r + 1)
+            let sub_y = if y >= r { y - r } else { 0 }
+            sum = sum + tmp[add_y * w + x].to_u64() - tmp[sub_y * w + x].to_u64()
+        }
+    }
+}
+
+priv fn render_projected_shadow(
+    sub_rgba: [u8], sub_w: u64, sub_h: u64,
+    mut out: [u8], out_w: u64, out_h: u64,
+    h_inv: [f64; 9],
+    shadow_alpha: f64,
+    blur_px: f64,
+    offset_y_px: f64,
+) {
+    if shadow_alpha <= 0.01 { return }
+    // Downsample shadow mask by 4x for ultra-fast O(1) separable blur.
+    let ds: u64 = 4
+    let sw = max_u64(4, (out_w + ds - 1) / ds)
+    let sh = max_u64(4, (out_h + ds - 1) / ds)
+    let mask = Vec.filled<u8>(sw * sh, 0)
+
+    let h00 = h_inv[0]
+    let h01 = h_inv[1]
+    let h02 = h_inv[2]
+    let h10 = h_inv[3]
+    let h11 = h_inv[4]
+    let h12 = h_inv[5]
+    let h20 = h_inv[6]
+    let h21 = h_inv[7]
+    let h22 = h_inv[8]
+
+    let sub_wf = sub_w.to_f64()
+    let sub_hf = sub_h.to_f64()
+    let sub_stride = sub_w * 4
+    let ds_f = ds.to_f64()
+
+    for sy in 0..sh {
+        let fy = sy.to_f64() * ds_f + ds_f * 0.5 - offset_y_px
+        let row_u = h01 * fy + h02 + h00 * (ds_f * 0.5)
+        let row_v = h11 * fy + h12 + h10 * (ds_f * 0.5)
+        let row_w = h21 * fy + h22 + h20 * (ds_f * 0.5)
+        let step_u = h00 * ds_f
+        let step_v = h10 * ds_f
+        let step_w = h20 * ds_f
+        let nu = row_u
+        let nv = row_v
+        let nw = row_w
+        let mrow = sy * sw
+        for sx in 0..sw {
+            if nw > 0.00001 {
+                let inv_w = 1.0 / nw
+                let u = nu * inv_w
+                let v = nv * inv_w
+                if u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0 {
+                    let ix = min_u64(sub_w - 1, (u * sub_wf).to_u64())
+                    let iy = min_u64(sub_h - 1, (v * sub_hf).to_u64())
+                    mask[mrow + sx] = sub_rgba[iy * sub_stride + ix * 4 + 3]
+                }
+            }
+            nu += step_u
+            nv += step_v
+            nw += step_w
+        }
+    }
+
+    // Two box-blur passes approximate a silky Gaussian shadow in microseconds.
+    let rad = max_u64(1, (blur_px / ds_f).to_u64())
+    let b1 = Vec.filled<u8>(sw * sh, 0)
+    let b2 = Vec.filled<u8>(sw * sh, 0)
+    box_blur_u8(mask.view_of(), mut b1.items.slice_mut(0, sw * sh), sw, sh, rad)
+    box_blur_u8(b1.view_of(), mut b2.items.slice_mut(0, sw * sh), sw, sh, rad)
+
+    // Bilinearly composite black shadow over `out`.
+    let strength = (shadow_alpha * 0.64 * 256.0).to_u64()
+    let inv_ds = 1.0 / ds_f
+    let out_stride = out_w * 4
+    let sw_m1 = sw - 1
+    let sh_m1 = sh - 1
+    for y in 0..out_h {
+        let fy = std.f64.max(0.0, (y.to_f64() + 0.5) * inv_ds - 0.5)
+        let y0 = min_u64(sh_m1, fy.to_u64())
+        let y1 = min_u64(sh_m1, y0 + 1)
+        let wy = ((fy - y0.to_f64()) * 256.0).to_u64()
+        let iwy = 256 - wy
+        let r0 = y0 * sw
+        let r1 = y1 * sw
+        let d = y * out_stride
+        let x: u64 = 0
+        while x < out_w {
+            let fx = std.f64.max(0.0, (x.to_f64() + 0.5) * inv_ds - 0.5)
+            let x0 = min_u64(sw_m1, fx.to_u64())
+            let x1 = min_u64(sw_m1, x0 + 1)
+            let wx = ((fx - x0.to_f64()) * 256.0).to_u64()
+            let iwx = 256 - wx
+            let a00 = b2[r0 + x0].to_u64()
+            let a10 = b2[r0 + x1].to_u64()
+            let a01 = b2[r1 + x0].to_u64()
+            let a11 = b2[r1 + x1].to_u64()
+            let top = a00 * iwx + a10 * wx
+            let bot = a01 * iwx + a11 * wx
+            let a = (top * iwy + bot * wy) >> 16
+            if a > 0 {
+                let sa = min_u64(255, (a * strength) >> 8)
+                if sa > 0 {
+                    let inv = 255 - sa
+                    out[d] = ((out[d].to_u64() * inv) / 255).to_u8()
+                    out[d + 1] = ((out[d + 1].to_u64() * inv) / 255).to_u8()
+                    out[d + 2] = ((out[d + 2].to_u64() * inv) / 255).to_u8()
+                    let oa = out[d + 3].to_u64()
+                    let na = sa + (oa * inv) / 255
+                    out[d + 3] = if na > 255 { 255 } else { na.to_u8() }
+                }
+            }
+            d += 4
+            x += 1
+        }
+    }
+}
+
+// ---- Projective bilinear subject compositor ----
+
+priv fn composite_subject_projective(
+    sub_rgba: [u8], sub_w: u64, sub_h: u64,
+    mut out: [u8], out_w: u64, out_h: u64,
+    h_inv: [f64; 9],
+    min_x: u64, min_y: u64, max_x: u64, max_y: u64,
+) {
+    let h00 = h_inv[0]
+    let h01 = h_inv[1]
+    let h02 = h_inv[2]
+    let h10 = h_inv[3]
+    let h11 = h_inv[4]
+    let h12 = h_inv[5]
+    let h20 = h_inv[6]
+    let h21 = h_inv[7]
+    let h22 = h_inv[8]
+
+    let sub_wf = sub_w.to_f64()
+    let sub_hf = sub_h.to_f64()
+    let sub_wm1 = sub_w - 1
+    let sub_hm1 = sub_h - 1
+    let sub_stride = sub_w * 4
+    let out_stride = out_w * 4
+
+    let eps_u = 1.0 / sub_wf
+    let eps_v = 1.0 / sub_hf
+
+    for y in min_y..max_y {
+        let fy = y.to_f64() + 0.5
+        let fx0 = min_x.to_f64() + 0.5
+        let nu = h00 * fx0 + h01 * fy + h02
+        let nv = h10 * fx0 + h11 * fy + h12
+        let nw = h20 * fx0 + h21 * fy + h22
+        let d = y * out_stride + min_x * 4
+        let x = min_x
+        while x < max_x {
+            if nw > 0.00001 {
+                let inv_w = 1.0 / nw
+                let u = nu * inv_w
+                let v = nv * inv_w
+                if u >= -eps_u && u <= 1.0 + eps_u && v >= -eps_v && v <= 1.0 + eps_v {
+                    // Smooth 1px edge anti-aliasing at the projected quad boundary.
+                    let cov_f = 1.0
+                    if u < 0.0 { cov_f = std.f64.min(cov_f, 1.0 + u * sub_wf) }
+                    else if u > 1.0 { cov_f = std.f64.min(cov_f, 1.0 - (u - 1.0) * sub_wf) }
+                    if v < 0.0 { cov_f = std.f64.min(cov_f, 1.0 + v * sub_hf) }
+                    else if v > 1.0 { cov_f = std.f64.min(cov_f, 1.0 - (v - 1.0) * sub_hf) }
+
+                    if cov_f > 0.004 {
+                        let sxf = std.f64.clamp(u * sub_wf - 0.5, 0.0, sub_wm1.to_f64())
+                        let syf = std.f64.clamp(v * sub_hf - 0.5, 0.0, sub_hm1.to_f64())
+                        let x0 = sxf.to_u64()
+                        let y0 = syf.to_u64()
+                        let x1 = min_u64(sub_wm1, x0 + 1)
+                        let y1 = min_u64(sub_hm1, y0 + 1)
+                        let wx = ((sxf - x0.to_f64()) * 256.0).to_u64()
+                        let wy = ((syf - y0.to_f64()) * 256.0).to_u64()
+                        let iwx = 256 - wx
+                        let iwy = 256 - wy
+
+                        let p00 = y0 * sub_stride + x0 * 4
+                        let p10 = y0 * sub_stride + x1 * 4
+                        let p01 = y1 * sub_stride + x0 * 4
+                        let p11 = y1 * sub_stride + x1 * 4
+
+                        let sa = ((sub_rgba[p00 + 3].to_u64() * iwx + sub_rgba[p10 + 3].to_u64() * wx) * iwy
+                            + (sub_rgba[p01 + 3].to_u64() * iwx + sub_rgba[p11 + 3].to_u64() * wx) * wy) >> 16
+                        if sa > 0 {
+                            let sr = ((sub_rgba[p00].to_u64() * iwx + sub_rgba[p10].to_u64() * wx) * iwy
+                                + (sub_rgba[p01].to_u64() * iwx + sub_rgba[p11].to_u64() * wx) * wy) >> 16
+                            let sg = ((sub_rgba[p00 + 1].to_u64() * iwx + sub_rgba[p10 + 1].to_u64() * wx) * iwy
+                                + (sub_rgba[p01 + 1].to_u64() * iwx + sub_rgba[p11 + 1].to_u64() * wx) * wy) >> 16
+                            let sb = ((sub_rgba[p00 + 2].to_u64() * iwx + sub_rgba[p10 + 2].to_u64() * wx) * iwy
+                                + (sub_rgba[p01 + 2].to_u64() * iwx + sub_rgba[p11 + 2].to_u64() * wx) * wy) >> 16
+
+                            let cov = if cov_f >= 0.996 { 255u64 } else { (cov_f * 255.0).to_u64() }
+                            let eff_a = (sa * cov) / 255
+                            if eff_a == 255 {
+                                out[d] = sr.to_u8()
+                                out[d + 1] = sg.to_u8()
+                                out[d + 2] = sb.to_u8()
+                                out[d + 3] = 255
+                            } else if eff_a > 0 {
+                                let eff_r = (sr * cov) / 255
+                                let eff_g = (sg * cov) / 255
+                                let eff_b = (sb * cov) / 255
+                                let inv = 255 - eff_a
+                                let nr = eff_r + (out[d].to_u64() * inv) / 255
+                                let ng = eff_g + (out[d + 1].to_u64() * inv) / 255
+                                let nb = eff_b + (out[d + 2].to_u64() * inv) / 255
+                                let na = eff_a + (out[d + 3].to_u64() * inv) / 255
+                                out[d] = if nr > 255 { 255 } else { nr.to_u8() }
+                                out[d + 1] = if ng > 255 { 255 } else { ng.to_u8() }
+                                out[d + 2] = if nb > 255 { 255 } else { nb.to_u8() }
+                                out[d + 3] = if na > 255 { 255 } else { na.to_u8() }
+                            }
+                        }
+                    }
+                }
+            }
+            nu += h00
+            nv += h10
+            nw += h20
+            d += 4
+            x += 1
+        }
+    }
+}
+
+/// Pure Blood full-frame mockup compositor: fills background, draws projected elevation drop shadow,
+/// and composites `sub_rgba` mapped onto the destination quad `(tl, tr, br, bl)` (in top-left y-down pixels).
+pub fn compose_mockup_rgba(
+    sub_rgba: [u8], sub_w: u32, sub_h: u32,
+    mut out_rgba: [u8], out_w: u32, out_h: u32,
+    bg_kind: i32,
+    c1_r: u8, c1_g: u8, c1_b: u8,
+    c2_r: u8, c2_g: u8, c2_b: u8,
+    c3_r: u8, c3_g: u8, c3_b: u8,
+    angle_deg: f64,
+    wp_rgba: [u8], wp_w: u32, wp_h: u32,
+    tl_x: f64, tl_y: f64,
+    tr_x: f64, tr_y: f64,
+    br_x: f64, br_y: f64,
+    bl_x: f64, bl_y: f64,
+    shadow_alpha: f64,
+    blur_px: f64,
+    offset_y_px: f64,
+) -> bool {
+    if sub_w == 0 || sub_h == 0 || out_w == 0 || out_h == 0 { return false }
+    let sw = sub_w.to_u64()
+    let sh = sub_h.to_u64()
+    let ow = out_w.to_u64()
+    let oh = out_h.to_u64()
+    if sub_rgba.len() < sw * sh * 4 || out_rgba.len() < ow * oh * 4 { return false }
+
+    fill_background(
+        mut out_rgba, ow, oh, bg_kind,
+        c1_r, c1_g, c1_b, c2_r, c2_g, c2_b, c3_r, c3_g, c3_b,
+        angle_deg, wp_rgba, wp_w, wp_h,
+    )
+
+    let h_inv = solve_inv_homography(tl_x, tl_y, tr_x, tr_y, br_x, br_y, bl_x, bl_y)
+    render_projected_shadow(
+        sub_rgba, sw, sh, mut out_rgba, ow, oh,
+        h_inv, shadow_alpha, blur_px, offset_y_px,
+    )
+
+    let q_min_x = std.f64.min(std.f64.min(tl_x, tr_x), std.f64.min(br_x, bl_x)) - 2.0
+    let q_max_x = std.f64.max(std.f64.max(tl_x, tr_x), std.f64.max(br_x, bl_x)) + 2.0
+    let q_min_y = std.f64.min(std.f64.min(tl_y, tr_y), std.f64.min(br_y, bl_y)) - 2.0
+    let q_max_y = std.f64.max(std.f64.max(tl_y, tr_y), std.f64.max(br_y, bl_y)) + 2.0
+
+    let x0 = if q_min_x <= 0.0 { 0u64 } else { min_u64(ow, std.f64.floor(q_min_x).to_u64()) }
+    let x1 = if q_max_x <= 0.0 { 0u64 } else { min_u64(ow, std.f64.ceil(q_max_x).to_u64()) }
+    let y0 = if q_min_y <= 0.0 { 0u64 } else { min_u64(oh, std.f64.floor(q_min_y).to_u64()) }
+    let y1 = if q_max_y <= 0.0 { 0u64 } else { min_u64(oh, std.f64.ceil(q_max_y).to_u64()) }
+
+    if x1 > x0 && y1 > y0 {
+        composite_subject_projective(sub_rgba, sw, sh, mut out_rgba, ow, oh, h_inv, x0, y0, x1, y1)
+    }
+    true
+}
+
+@export("bs_core_mockup_compose")
+pub fn bs_core_mockup_compose(
+    wp_handle: u64,
+    sub_rgba: [u8], sub_w: u32, sub_h: u32,
+    mut out_rgba: [u8], out_w: u32, out_h: u32,
+    bg_kind: i32,
+    c1_r: u8, c1_g: u8, c1_b: u8,
+    c2_r: u8, c2_g: u8, c2_b: u8,
+    c3_r: u8, c3_g: u8, c3_b: u8,
+    angle_deg: f64,
+    tl_x: f64, tl_y: f64,
+    tr_x: f64, tr_y: f64,
+    br_x: f64, br_y: f64,
+    bl_x: f64, bl_y: f64,
+    shadow_alpha: f64,
+    blur_px: f64,
+    offset_y_px: f64,
+) -> i32 {
+    if bg_kind == 3 && wp_handle != 0 {
+        if std.hot.try_box_take<WallpaperCache>(wp_handle) is .Some(c) {
+            let ok = compose_mockup_rgba(
+                sub_rgba, sub_w, sub_h, mut out_rgba, out_w, out_h,
+                bg_kind, c1_r, c1_g, c1_b, c2_r, c2_g, c2_b, c3_r, c3_g, c3_b,
+                angle_deg, c.rgba.view_of(), c.width, c.height,
+                tl_x, tl_y, tr_x, tr_y, br_x, br_y, bl_x, bl_y,
+                shadow_alpha, blur_px, offset_y_px,
+            )
+            std.hot.box_put(wp_handle, move c)
+            return if ok { 1 } else { 0 }
+        }
+    }
+    let empty: Vec<u8> = []
+    let ok = compose_mockup_rgba(
+        sub_rgba, sub_w, sub_h, mut out_rgba, out_w, out_h,
+        bg_kind, c1_r, c1_g, c1_b, c2_r, c2_g, c2_b, c3_r, c3_g, c3_b,
+        angle_deg, empty.view_of(), 0, 0,
+        tl_x, tl_y, tr_x, tr_y, br_x, br_y, bl_x, bl_y,
+        shadow_alpha, blur_px, offset_y_px,
+    )
+    if ok { 1 } else { 0 }
+}

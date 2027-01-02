@@ -1,6 +1,6 @@
 Package {
     name: "lancet"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "lancet.main"
     deps: [
         Dep { name: "macui", allow_ffi: true }

@@ -188,6 +188,12 @@ priv fn cache_wallpaper(screen: u64) needs { Mac, macui.AppKit } {
     Mac.image_release(cg)
 }
 
+/// Ensures the pure-Blood wallpaper cache is populated for `screen` and returns its handle.
+pub fn ensure_wallpaper_cache(screen: u64) -> u64 needs { Mac, macui.AppKit } {
+    cache_wallpaper(screen)
+    wallpaper_cache()
+}
+
 /// Whether a window is set on something, rather than left as it is.
 pub fn wants_background(mode: str) -> bool { mode == "wallpaper" || mode == "solid" }
 
@@ -219,7 +225,11 @@ pub fn compose_window(cg: u64, scale: f64, screen: u64) -> u64 needs { Mac, macu
         pixels_of(rep).at, out_w * out_h * 4,
     )
     Mac.free(win)
-    if ok == 0 { image_from_cg(cg, k) } else { image_of(rep, size) }
+    if ok == 0 { return image_from_cg(cg, k) }
+    let framed = image_of(rep, size)
+    // Preserve the raw unframed window so Mockup Studio can hide the outer wallpaper by default.
+    set_prop(framed, c"lcRawImage", image_from_cg(cg, k))
+    framed
 }
 
 // ---- Asking ScreenCaptureKit ----

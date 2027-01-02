@@ -1,0 +1,1119 @@
+namespace lancet
+
+// Shots-inspired Mockup Studio:
+// - Left sidebar: SF Symbol category icon bar, visual device/browser/frame preview cards with size
+//   guidance, sleek borderless pill URL input (auto-filled by OCR), finish color swatches, Smart/Fill/Fit
+//   selector, subtle Window BG switch, and gradient/Extend BG swatches.
+// - Right sidebar: visual 3D tilted Layout preview cards, refined pill sliders for Tilt/Zoom/Padding/Shadow,
+//   and proportional visual Aspect Ratio shape tiles.
+
+pub const MOCKUP_LEFT_W: f64 = 258.0
+pub const MOCKUP_RIGHT_W: f64 = 238.0
+
+// Slider tags for LancetMockupSlider.
+priv const SL_TILT_X: u64 = 1
+priv const SL_TILT_Y: u64 = 2
+priv const SL_TILT_Z: u64 = 3
+priv const SL_ZOOM: u64 = 4
+priv const SL_PADDING: u64 = 5
+priv const SL_SHADOW: u64 = 6
+priv const SL_RADIUS: u64 = 7
+
+priv const PANEL_ASPECTS: [str; 6] = ["auto", "4:3", "16:9", "1:1", "9:16", "3:2"]
+priv const FIT_MODES: [str; 3] = ["smart", "fill", "contain"]
+priv const FIT_LABELS: [str; 3] = ["Smart", "Fill", "Fit"]
+
+priv const CAT_SYMS: [std.ffi.CStr; 7] = [
+    c"photo",
+    c"macwindow",
+    c"iphone",
+    c"ipad",
+    c"laptopcomputer",
+    c"desktopcomputer",
+    c"applewatch",
+]
+
+priv fn active_category(e: u64, spec: MockupSpec) -> str needs { Mac, macui.AppKit } {
+    let saved = text_of(prop(e, c"lcMockupCat"))
+    if !saved.is_empty() { return saved }
+    let p = find_mockup_preset(spec.preset) ?? fallback_preset()
+    p.category
+}
+
+priv fn presets_in_category(cat: str) -> Vec<MockupPreset> {
+    let out: Vec<MockupPreset> = []
+    for p in mockup_presets() {
+        if p.category == cat { out.push(p.clone()) }
+    }
+    out
+}
+
+priv fn variant_color(v: str) -> Rgba {
+    match v {
+        "black" | "obsidian" | "jet-black" => parse_hex("#28282B", ACCENT)
+        "space-black" => parse_hex("#353539", ACCENT)
+        "silver" => parse_hex("#E3E4E0", ACCENT)
+        "white" | "cloud-white" | "star-white" | "fog" => parse_hex("#F2F2EE", ACCENT)
+        "glacier" => parse_hex("#B8CADB", ACCENT)
+        "burgundy" => parse_hex("#6E3241", ACCENT)
+        "midnight" | "night-sky" => parse_hex("#23293A", ACCENT)
+        "sky-blue" => parse_hex("#B9D3E6", ACCENT)
+        "blue" => parse_hex("#5B82AA", ACCENT)
+        _ => parse_hex("#888B94", ACCENT)
+    }
+}
+
+/// Clean Apple-style neutral pill button (single click, subtle frosted elevation when active).
+priv fn subtle_pill(
+    parent: u64, title: str, r: Rect, active: bool, target: u64, action: std.ffi.CStr, tag: u64,
+) needs { Mac, macui.AppKit } {
+    let box = view_new(c"NSView", r)
+    round_layer(box, 7.0)
+    backdrop(box, if active { white(1.0, 0.15) } else { white(1.0, 0.04) })
+    border(box, if active { 0.85 } else { 0.6 }, if active { white(1.0, 0.28) } else { white(1.0, 0.08) })
+    let lbl = label(box, ns(title), rect(4.0, std.f64.floor((r.h - 14.0) * 0.5), r.w - 8.0, 14.0), font(11.0, if active { SEMIBOLD } else { MEDIUM }), if active { plain_white() } else { white(0.72, 1.0) })
+    align(lbl, 1)
+    let btn = hit_area(box, rect(0.0, 0.0, r.w, r.h), target, action)
+    call1(btn, c"setTag:", tag)
+    add(parent, box)
+}
+
+/// Clean segmented control row built from subtle monochrome container + elevated active thumb.
+priv fn build_segmented_row(
+    parent: u64, labels: [str], active_idx: u64, r: Rect, target: u64, action: std.ffi.CStr,
+) needs { Mac, macui.AppKit } {
+    let host = view_new(c"NSView", r)
+    round_layer(host, 8.0)
+    backdrop(host, white(1.0, 0.05))
+    border(host, 0.6, white(1.0, 0.09))
+    let n = labels.len()
+    let pad = 2.5
+    let seg_w = (r.w - pad * 2.0) / n.to_f64()
+    let seg_h = r.h - pad * 2.0
+    for i in 0..n {
+        let on = i == active_idx
+        let sx = pad + i.to_f64() * seg_w
+        let item = view_new(c"NSView", rect(sx, pad, seg_w, seg_h))
+        if on {
+            round_layer(item, 6.0)
+            backdrop(item, white(1.0, 0.16))
+            border(item, 0.6, white(1.0, 0.18))
+        }
+        let lbl = label(item, ns(labels[i]), rect(2.0, std.f64.floor((seg_h - 13.0) * 0.5), seg_w - 4.0, 13.0), font(11.0, if on { SEMIBOLD } else { MEDIUM }), if on { plain_white() } else { white(0.64, 1.0) })
+        align(lbl, 1)
+        let btn = hit_area(item, rect(0.0, 0.0, seg_w, seg_h), target, action)
+        call1(btn, c"setTag:", i)
+        add(host, item)
+    }
+    add(parent, host)
+}
+
+priv fn slider_add(parent: u64, e: u64, tag: u64, name: str, value_text: str, norm: f64, r: Rect) needs { Mac, macui.AppKit } {
+    let sl = view_new(c"LancetMockupSlider", r)
+    set_word(sl, c"lcEditor", e)
+    call1(sl, c"setTag:", tag)
+    set_real(sl, c"lcValue", std.f64.clamp(norm, 0.0, 1.0))
+    set_prop(sl, c"lcLabel", ns(name))
+    set_prop(sl, c"lcReadout", ns(value_text))
+    add(parent, sl)
+}
+
+priv fn section_label(parent: u64, text: str, y: f64, w: f64) needs { Mac, macui.AppKit } {
+    let _ = label(parent, ns(text), rect(12.0, y, w - 24.0, 14.0), font(10.5, SEMIBOLD), white(0.50, 1.0))
+}
+
+priv fn make_sidebar(root: u64, r: Rect, edge_x: f64, mask: u64) -> (u64, u64, u64) needs { Mac, macui.AppKit } {
+    let host = view_new(c"NSView", r)
+    stretch(host, mask)
+    backdrop(host, rgb(0.110, 0.112, 0.125, 0.99))
+    let _ = block_view(host, rect(edge_x, 0.0, 1.0, r.h + 2000.0), white(1.0, 0.09))
+
+    let sx = if edge_x == 0.0 { 1.0 } else { 0.0 }
+    let scroll = view_new(c"NSScrollView", rect(sx, 0.0, r.w - 1.0, r.h))
+    stretch(scroll, GROW_W + GROW_H)
+    call1(scroll, c"setDrawsBackground:", 0)
+    call1(scroll, c"setHasVerticalScroller:", 1)
+    call1(scroll, c"setAutohidesScrollers:", 1)
+    let doc = view_new(c"NSView", rect(0.0, 0.0, r.w - 1.0, 760.0))
+    call1(scroll, c"setDocumentView:", doc)
+    add(host, scroll)
+
+    call1(host, c"setHidden:", 1)
+    add(root, host)
+    (host, scroll, doc)
+}
+
+/// Builds both Left and Right Mockup Studio sidebar containers (initially hidden).
+pub fn build_mockup_panel(e: u64, root: u64, b: Rect) needs { Mac, macui.AppKit } {
+    let h = b.h - 46.0 - 40.0
+    let (lh, ls, ld) = make_sidebar(root, rect(0.0, 40.0, MOCKUP_LEFT_W, h), MOCKUP_LEFT_W - 1.0, STICK_RIGHT + GROW_H)
+    let (rh, rs, rd) = make_sidebar(root, rect(b.w - MOCKUP_RIGHT_W, 40.0, MOCKUP_RIGHT_W, h), 0.0, STICK_LEFT + GROW_H)
+    set_prop(e, c"lcMockupLeftHost", lh)
+    set_prop(e, c"lcMockupLeftScroll", ls)
+    set_prop(e, c"lcMockupLeftDoc", ld)
+    set_prop(e, c"lcMockupRightHost", rh)
+    set_prop(e, c"lcMockupRightScroll", rs)
+    set_prop(e, c"lcMockupRightDoc", rd)
+}
+
+/// Repositions left sidebar, center canvas, floating dock, and right sidebar on window resize.
+pub fn layout_mockup_panel(e: u64) needs { Mac, macui.AppKit } {
+    let lh = prop(e, c"lcMockupLeftHost")
+    let rh = prop(e, c"lcMockupRightHost")
+    let v = prop(e, c"lcCanvas")
+    if lh == 0 || rh == 0 || v == 0 { return }
+    let show = !flag(lh, c"isHidden")
+    let rb = bounds(msg(msg(e, c"window"), c"contentView"))
+    let body_h = rb.h - 46.0 - 40.0
+    let cx = if show { MOCKUP_LEFT_W } else { 0.0 }
+    let cw = if show { std.f64.max(240.0, rb.w - MOCKUP_LEFT_W - MOCKUP_RIGHT_W) } else { rb.w }
+    call_rect(lh, c"setFrame:", rect(0.0, 40.0, MOCKUP_LEFT_W, body_h))
+    call_rect(rh, c"setFrame:", rect(rb.w - MOCKUP_RIGHT_W, 40.0, MOCKUP_RIGHT_W, body_h))
+    call_rect(v, c"setFrame:", rect(cx, 40.0, cw, body_h))
+    let dock = prop(e, c"lcDock")
+    if dock != 0 {
+        let db = bounds(dock)
+        call_pt(dock, c"setFrameOrigin:", pt(cx + std.f64.max(8.0, std.f64.floor((cw - db.w) * 0.5)), 54.0))
+    }
+}
+
+priv fn rebuild_left_sidebar(e: u64, c: Canvas, scroll_top: bool) needs { Mac, macui.AppKit } {
+    let doc = prop(e, c"lcMockupLeftDoc")
+    let scroll = prop(e, c"lcMockupLeftScroll")
+    if doc == 0 { return }
+    let spec = c.scene.mockup.clone()
+    let cat = active_category(e, spec)
+    let presets = presets_in_category(cat)
+    let active_p = find_mockup_preset(spec.preset) ?? fallback_preset()
+    let cur_var = resolve_variant(active_p, spec.variant)
+    let src_img = mockup_source_image(c.scene)
+    let img_sz = if src_img != 0 { image_size(src_img) } else { image_size(c.scene.image) }
+    let k = c.scene.scale
+    let has_raw = c.scene.raw_image != 0
+    let is_device = preset_uses_frame_asset(active_p)
+
+    let preset_rows = (presets.len() + 1) / 2
+    let card_h = 94.0
+    let extra_ctx = if active_p.category == "browser" { 58.0 }
+        else if is_device { (if !active_p.variants.is_empty() { 52.0 } else { 0.0 }) + 54.0 }
+        else { 38.0 }
+    let raw_row_h = if has_raw { 34.0 } else { 0.0 }
+    let total_h = 44.0 + 40.0 + 22.0 + preset_rows.to_f64() * (card_h + 7.0) + 32.0 + extra_ctx + raw_row_h + 96.0 + 22.0
+    let h = std.f64.max(total_h, bounds(scroll).h)
+    let w = MOCKUP_LEFT_W - 1.0
+
+    clear_views(doc)
+    set_prop(e, c"lcMockupUrlField", 0)
+    call_rect(doc, c"setFrame:", rect(0.0, 0.0, w, h))
+
+    let y = h - 12.0
+
+    // Header
+    y -= 24.0
+    let _ = label(doc, lit(c"Mockup"), rect(12.0, y + 3.0, 140.0, 18.0), font(13.0, SEMIBOLD), white(0.95, 1.0))
+    subtle_pill(doc, "Off", rect(w - 52.0, y + 1.0, 40.0, 21.0), false, e, c"actMockupOff:", 0)
+    y -= 8.0
+    let _ = block_view(doc, rect(12.0, y, w - 24.0, 1.0), white(1.0, 0.07))
+
+    // Single-row Shots-style SF Symbol Category Icon Pill Bar!
+    let cats = mockup_categories()
+    y -= 36.0
+    let bar_w = w - 24.0
+    let icon_bar = view_new(c"NSView", rect(12.0, y, bar_w, 30.0))
+    round_layer(icon_bar, 9.0)
+    backdrop(icon_bar, white(1.0, 0.05))
+    border(icon_bar, 0.6, white(1.0, 0.09))
+    let pad = 2.5
+    let iw = (bar_w - pad * 2.0) / cats.len().to_f64()
+    for i in 0..cats.len() {
+        let on = cats[i] == cat
+        let ix = pad + i.to_f64() * iw
+        let cell = view_new(c"NSView", rect(ix, pad, iw, 25.0))
+        if on {
+            round_layer(cell, 6.5)
+            backdrop(cell, white(1.0, 0.16))
+            border(cell, 0.6, white(1.0, 0.22))
+        }
+        let b = view_new(c"NSButton", rect(0.0, 0.0, iw, 25.0))
+        call1(b, c"setBordered:", 0)
+        call1(b, c"setTitle:", lit(c""))
+        call1(b, c"setImage:", icon(CAT_SYMS[i], 13.0, if on { SEMIBOLD } else { REGULAR }))
+        call1(b, c"setContentTintColor:", if on { plain_white() } else { white(0.62, 1.0) })
+        call1(b, c"setToolTip:", ns(mockup_category_label(cats[i])))
+        call1(b, c"setTag:", i)
+        aim(b, e, c"actMockupCat:")
+        add(cell, b)
+        add(icon_bar, cell)
+    }
+    add(doc, icon_bar)
+
+    // Visual Device / Browser / Frame Preview Cards (2-column grid, just like Shots!)
+    y -= 20.0
+    section_label(doc, mockup_category_label(cat), y, w)
+    let card_w = (w - 24.0 - 7.0) * 0.5
+    let all_presets = mockup_presets()
+    for idx in 0..presets.len() {
+        let p = presets[idx]
+        let col = idx % 2
+        if col == 0 { y -= card_h + 7.0 }
+        let global_i: u64 = 0
+        for g in 0..all_presets.len() {
+            if all_presets[g].id == p.id { global_i = g; break }
+        }
+        let cx = 12.0 + col.to_f64() * (card_w + 7.0)
+        let card = view_new(c"LancetPresetCard", rect(cx, y + 3.0, card_w, card_h))
+        set_word(card, c"lcEditor", e)
+        call1(card, c"setTag:", global_i)
+        set_word(card, c"lcSelected", if p.id == active_p.id { 1 } else { 0 })
+        call1(card, c"setToolTip:", ns("${p.name} · ${p.guidance}"))
+        add(doc, card)
+    }
+
+    // Compact Size Guidance chip
+    y -= 26.0
+    let note = mockup_fit_note(active_p, img_sz.x * k, img_sz.y * k)
+    let guide_box = view_new(c"NSView", rect(12.0, y, w - 24.0, 22.0))
+    round_layer(guide_box, 6.5)
+    backdrop(guide_box, white(1.0, 0.04))
+    symbol_view(guide_box, rect(7.0, 5.0, 12.0, 12.0), c"aspectratio", 10.5, MEDIUM, white(0.55, 1.0))
+    let _ = label(guide_box, ns(note), rect(24.0, 4.0, w - 54.0, 14.0), digits(10.0, MEDIUM), white(0.72, 1.0))
+    add(doc, guide_box)
+
+    // Contextual controls
+    if active_p.category == "browser" {
+        // Sleek borderless pill URL bar (matches Lancet's ⌘K search bar aesthetic!)
+        y -= 20.0
+        section_label(doc, "Address Bar", y, w)
+        y -= 33.0
+        let pill_box = view_new(c"NSView", rect(12.0, y, w - 24.0, 29.0))
+        round_layer(pill_box, 8.5)
+        backdrop(pill_box, white(1.0, 0.06))
+        border(pill_box, 0.75, white(1.0, 0.12))
+        symbol_view(pill_box, rect(9.0, 8.0, 13.0, 13.0), c"globe", 11.5, REGULAR, white(0.50, 1.0))
+        let f = view_new(c"NSTextField", rect(27.0, 5.5, w - 60.0, 18.0))
+        set_text(f, spec.url)
+        call1(f, c"setBordered:", 0)
+        call1(f, c"setDrawsBackground:", 0)
+        call1(f, c"setFocusRingType:", 1)
+        call1(f, c"setFont:", font(12.0, MEDIUM))
+        call1(f, c"setTextColor:", white(0.94, 1.0))
+        call1(f, c"setPlaceholderString:", lit(c"Search or enter URL…"))
+        let cell = msg(f, c"cell")
+        call1(cell, c"setWraps:", 0)
+        call1(cell, c"setScrollable:", 1)
+        call1(f, c"setDelegate:", e)
+        add(pill_box, f)
+        add(doc, pill_box)
+        set_prop(e, c"lcMockupUrlField", f)
+    } else if is_device {
+        // Device color finish swatch pills
+        if !active_p.variants.is_empty() {
+            y -= 20.0
+            section_label(doc, "Finish", y, w)
+            y -= 28.0
+            let n = active_p.variants.len()
+            let gap = 6.0
+            let dot_w = 24.0
+            let x0 = 12.0
+            for i in 0..n {
+                let vname = active_p.variants[i]
+                let on = vname == cur_var
+                let sx = x0 + i.to_f64() * (dot_w + gap)
+                let ring = view_new(c"NSView", rect(sx, y, dot_w, dot_w))
+                round_layer(ring, dot_w * 0.5)
+                backdrop(ring, ink(variant_color(vname)))
+                border(ring, if on { 2.0 } else { 0.85 }, if on { plain_white() } else { white(1.0, 0.24) })
+                let btn = hit_area(ring, rect(0.0, 0.0, dot_w, dot_w), e, c"actMockupVariant:")
+                call1(btn, c"setTag:", i)
+                call1(btn, c"setToolTip:", ns(vname.replace("-", " ")))
+                add(doc, ring)
+            }
+            // Show active finish name softly on the right
+            let pretty = cur_var.replace("-", " ")
+            let fl = label(doc, ns(pretty), rect(x0 + n.to_f64() * (dot_w + gap) + 4.0, y + 5.0, w - 24.0 - n.to_f64() * (dot_w + gap), 14.0), font(11.0, MEDIUM), white(0.68, 1.0))
+            align(fl, 2)
+        }
+        // Smart Media Fit selector (Smart | Fill | Fit)
+        y -= 20.0
+        section_label(doc, "Media Fit", y, w)
+        y -= 29.0
+        let fit_idx: u64 = 0
+        for i in 0..FIT_MODES.len() {
+            if std.text.lower(spec.fit) == FIT_MODES[i] { fit_idx = i }
+        }
+        build_segmented_row(doc, FIT_LABELS, fit_idx, rect(12.0, y, w - 24.0, 26.0), e, c"actMockupFit:")
+    } else {
+        y -= 32.0
+        slider_add(doc, e, SL_RADIUS, "Corner Radius", "${round_i64(spec.radius)} pt", spec.radius / 48.0, rect(12.0, y, w - 24.0, 26.0))
+    }
+
+    // Subtle native-style macOS toggle row for hiding captured window's outer wallpaper
+    if has_raw {
+        y -= 32.0
+        let row = view_new(c"NSView", rect(12.0, y, w - 24.0, 26.0))
+        round_layer(row, 7.5)
+        backdrop(row, white(1.0, 0.04))
+        let _ = label(row, lit(c"Hide outer wallpaper"), rect(9.0, 6.0, w - 84.0, 14.0), font(11.0, MEDIUM), white(0.82, 1.0))
+        let tog = view_new(c"LancetMockupToggle", rect(w - 24.0 - 40.0, 4.0, 32.0, 18.0))
+        set_word(tog, c"lcEditor", e)
+        set_word(tog, c"lcOn", if spec.hide_outer_bg { 1 } else { 0 })
+        add(row, tog)
+        add(doc, row)
+    }
+
+    // Background swatches (2 rows x 6, 1st = Extend BG matching screenshot!)
+    y -= 22.0
+    section_label(doc, "Background", y, w)
+    let bgs = mockup_backgrounds()
+    let sw_gap = 6.0
+    let sw_w = (w - 24.0 - sw_gap * 5.0) / 6.0
+    for row in 0..2 {
+        y -= 32.0
+        for col in 0..6 {
+            let idx = row * 6 + col
+            if idx >= bgs.len() { break }
+            let sw = view_new(c"LancetBgSwatch", rect(12.0 + col.to_f64() * (sw_w + sw_gap), y, sw_w, 26.0))
+            set_word(sw, c"lcEditor", e)
+            call1(sw, c"setTag:", idx)
+            set_word(sw, c"lcSelected", if std.text.lower(spec.bg) == bgs[idx].id { 1 } else { 0 })
+            call1(sw, c"setToolTip:", ns(bgs[idx].name))
+            add(doc, sw)
+        }
+    }
+
+    if scroll_top { call_pt(doc, c"scrollPoint:", pt(0.0, h)) }
+}
+
+priv fn rebuild_right_sidebar(e: u64, c: Canvas, scroll_top: bool) needs { Mac, macui.AppKit } {
+    let doc = prop(e, c"lcMockupRightDoc")
+    let scroll = prop(e, c"lcMockupRightScroll")
+    if doc == 0 { return }
+    let spec = c.scene.mockup.clone()
+    let lays = mockup_layouts()
+    let lay_rows = (lays.len() + 1) / 2
+    let lay_h = 56.0
+    let total_h = 44.0 + 20.0 + lay_rows.to_f64() * (lay_h + 6.0) + 22.0 + 6.0 * 32.0 + 24.0 + 2.0 * 48.0 + 24.0
+    let h = std.f64.max(total_h, bounds(scroll).h)
+    let w = MOCKUP_RIGHT_W - 1.0
+
+    clear_views(doc)
+    call_rect(doc, c"setFrame:", rect(0.0, 0.0, w, h))
+
+    let y = h - 12.0
+
+    // Header
+    y -= 24.0
+    let _ = label(doc, lit(c"Layouts & Tilt"), rect(12.0, y + 3.0, 140.0, 18.0), font(13.0, SEMIBOLD), white(0.95, 1.0))
+    subtle_pill(doc, "Reset", rect(w - 58.0, y + 1.0, 46.0, 21.0), false, e, c"actMockupResetTilt:", 0)
+    y -= 8.0
+    let _ = block_view(doc, rect(12.0, y, w - 24.0, 1.0), white(1.0, 0.07))
+
+    // Visual 3D Tilted Layout Cards (2-column grid, just like Shots' right panel!)
+    y -= 18.0
+    section_label(doc, "Layouts", y, w)
+    let lay_w = (w - 24.0 - 6.0) * 0.5
+    for idx in 0..lays.len() {
+        let col = idx % 2
+        if col == 0 { y -= lay_h + 6.0 }
+        let lx = 12.0 + col.to_f64() * (lay_w + 6.0)
+        let card = view_new(c"LancetLayoutCard", rect(lx, y + 2.0, lay_w, lay_h))
+        set_word(card, c"lcEditor", e)
+        call1(card, c"setTag:", idx)
+        set_word(card, c"lcSelected", if spec.layout == lays[idx].id { 1 } else { 0 })
+        call1(card, c"setToolTip:", ns(lays[idx].name))
+        add(doc, card)
+    }
+
+    // Smooth refined pill sliders
+    y -= 22.0
+    section_label(doc, "Adjust", y, w)
+    y -= 31.0
+    slider_add(doc, e, SL_TILT_X, "Tilt X", "${round_i64(spec.tilt_x)}°", (spec.tilt_x + 45.0) / 90.0, rect(12.0, y, w - 24.0, 26.0))
+    y -= 31.0
+    slider_add(doc, e, SL_TILT_Y, "Tilt Y", "${round_i64(spec.tilt_y)}°", (spec.tilt_y + 45.0) / 90.0, rect(12.0, y, w - 24.0, 26.0))
+    y -= 31.0
+    slider_add(doc, e, SL_TILT_Z, "Rotate", "${round_i64(spec.tilt_z)}°", (spec.tilt_z + 30.0) / 60.0, rect(12.0, y, w - 24.0, 26.0))
+    y -= 31.0
+    slider_add(doc, e, SL_ZOOM, "Zoom", "${round_i64(spec.zoom * 100.0)}%", (spec.zoom - 0.5) / 1.5, rect(12.0, y, w - 24.0, 26.0))
+    y -= 31.0
+    slider_add(doc, e, SL_PADDING, "Padding", "${round_i64(spec.padding)} pt", spec.padding / 180.0, rect(12.0, y, w - 24.0, 26.0))
+    y -= 31.0
+    slider_add(doc, e, SL_SHADOW, "Shadow", "${round_i64(spec.shadow)}%", spec.shadow / 100.0, rect(12.0, y, w - 24.0, 26.0))
+
+    // Visual Aspect Ratio Shape Boxes (2 rows x 3 proportional boxes!)
+    y -= 24.0
+    section_label(doc, "Aspect Ratio", y, w)
+    let tile_gap = 6.0
+    let tile_w = (w - 24.0 - tile_gap * 2.0) / 3.0
+    let tile_h = 44.0
+    for row in 0..2 {
+        y -= tile_h + 6.0
+        for col in 0..3 {
+            let idx = row * 3 + col
+            if idx >= PANEL_ASPECTS.len() { break }
+            let tile = view_new(c"LancetAspectTile", rect(12.0 + col.to_f64() * (tile_w + tile_gap), y + 2.0, tile_w, tile_h))
+            set_word(tile, c"lcEditor", e)
+            call1(tile, c"setTag:", idx)
+            set_word(tile, c"lcSelected", if spec.aspect == PANEL_ASPECTS[idx] { 1 } else { 0 })
+            add(doc, tile)
+        }
+    }
+
+    if scroll_top { call_pt(doc, c"scrollPoint:", pt(0.0, h)) }
+}
+
+/// Shows/hides and refreshes both Mockup Studio sidebars to match the current canvas state.
+pub fn refresh_mockup_panel(e: u64) needs { Mac, macui.AppKit } {
+    let lh = prop(e, c"lcMockupLeftHost")
+    let rh = prop(e, c"lcMockupRightHost")
+    if lh == 0 || rh == 0 { return }
+    let v = prop(e, c"lcCanvas")
+    let c = canvas(v)
+    let show = c.tool == .Mockup
+    let was_hidden = flag(lh, c"isHidden")
+    call1(lh, c"setHidden:", if show { 0 } else { 1 })
+    call1(rh, c"setHidden:", if show { 0 } else { 1 })
+
+    let win = msg(e, c"window")
+    if show && was_hidden {
+        let wf = rect_of(win, c"frame")
+        if wf.w < 1140.0 {
+            let room = work_area().inset(12.0, 12.0)
+            let nw = std.f64.min(room.w, 1220.0)
+            let nx = std.f64.max(room.x, std.f64.min(wf.mid_x() - nw * 0.5, room.max_x() - nw))
+            let _ = Mac.r1m1(win, sel(c"setFrame:display:"), rect(std.f64.floor(nx), wf.y, nw, wf.h), 1)
+        }
+        if prop(v, c"lcOcrStarted") == 0 {
+            set_word(v, c"lcOcrStarted", 1)
+            start_mockup_ocr(e, mockup_source_image(c.scene))
+        }
+    }
+    layout_mockup_panel(e)
+
+    if !show {
+        if !was_hidden && prop(e, c"lcFitted") != 0 { fit_editor_canvas(e) }
+        return
+    }
+
+    rebuild_left_sidebar(e, c, was_hidden)
+    rebuild_right_sidebar(e, c, was_hidden)
+
+    if was_hidden && prop(e, c"lcFitted") != 0 {
+        fit_editor_canvas(e)
+    }
+}
+
+// ---- Visual Preset Card (shows real device PNG / vector browser / glass frame preview!) ----
+
+priv fn draw_mini_bg(r: Rect, bg_id: str) needs { Mac, macui.AppKit } {
+    let bg = find_mockup_bg(bg_id) ?? fallback_bg()
+    if bg.kind == "transparent" {
+        fill_with(rgb(0.18, 0.19, 0.22, 1.0))
+        Mac.rect_fill(r)
+        return
+    }
+    if bg.kind == "solid" {
+        fill_with(ink(parse_hex(bg.c1, ACCENT)))
+        Mac.rect_fill(r)
+        return
+    }
+    let c1 = parse_hex(bg.c1, ACCENT)
+    let c2 = parse_hex(bg.c2, ACCENT)
+    let c3 = parse_hex(bg.c3, ACCENT)
+    gradient_in(gradient([ink(c1), ink(c2), ink(c3)]), r, bg.angle)
+}
+
+@c_fn("lc_preset_card_draw")
+pub fn lc_preset_card_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
+    provide { Mac, macui.AppKit } {
+        let b = bounds(this)
+        let idx = msg(this, c"tag")
+        let all = mockup_presets()
+        if idx >= all.len() { return }
+        let p = all[idx]
+        let on = prop(this, c"lcSelected") != 0
+
+        // Card surface
+        let card_bg = if on { white(1.0, 0.10) } else { white(1.0, 0.04) }
+        let card_rim = if on { white(1.0, 0.78) } else { white(1.0, 0.09) }
+        pill(b.inset(0.75, 0.75), 10.0, card_bg, card_rim, if on { 1.5 } else { 0.75 })
+
+        // Preview stage (top 58pt)
+        let stage = rect(5.0, 32.0, b.w - 10.0, b.h - 37.0)
+        save_state()
+        clip_to(round_rect(stage, 6.5))
+        fill_with(rgb(0.155, 0.158, 0.178, 1.0))
+        Mac.rect_fill(stage)
+
+        if p.category == "frame" {
+            // Vivid gradient stage + miniature styled screenshot card
+            draw_mini_bg(stage, "shots")
+            let m = rect(stage.x + 14.0, stage.y + 9.0, stage.w - 28.0, stage.h - 18.0)
+            if p.id == "glass-light" {
+                pill(m.inset(-4.0, -4.0), 7.0, white(1.0, 0.36), white(1.0, 0.72), 1.0)
+            } else if p.id == "glass-dark" {
+                pill(m.inset(-4.0, -4.0), 7.0, rgb(0.06, 0.07, 0.10, 0.62), white(1.0, 0.25), 1.0)
+            } else if p.id == "border" {
+                fill_round(m.inset(-2.5, -2.5), 6.0, white(1.0, 0.92))
+            }
+            fill_round(m, 4.5, rgb(0.13, 0.14, 0.18, 1.0))
+            // Mini UI bars inside screenshot
+            fill_round(rect(m.x + 6.0, m.max_y() - 10.0, m.w * 0.45, 3.5), 1.5, white(1.0, 0.55))
+            fill_round(rect(m.x + 6.0, m.max_y() - 17.0, m.w * 0.70, 2.5), 1.2, white(1.0, 0.22))
+        } else if p.category == "browser" {
+            draw_mini_bg(stage, "cosmic")
+            let dark_m = p.id.ends_with("-dark")
+            let is_arc = p.id.starts_with("arc-")
+            let is_chrome = p.id.starts_with("chrome-")
+            let m = rect(stage.x + 8.0, stage.y + 7.0, stage.w - 16.0, stage.h - 14.0)
+            save_state()
+            clip_to(round_rect(m, 5.5))
+            if is_arc {
+                fill_with(if dark_m { rgb(0.12, 0.13, 0.18, 0.92) } else { rgb(0.93, 0.94, 0.98, 0.92) })
+                Mac.rect_fill(m)
+                let inner = rect(m.x + 4.5, m.y + 4.5, m.w - 9.0, m.h - 13.5)
+                fill_round(inner, 3.0, if dark_m { rgb(0.08, 0.09, 0.11, 1.0) } else { plain_white() })
+            } else {
+                fill_with(if dark_m { rgb(0.10, 0.11, 0.13, 1.0) } else { plain_white() })
+                Mac.rect_fill(m)
+                let bar_h = if is_chrome { 14.0 } else { 11.0 }
+                let bar_r = rect(m.x, m.max_y() - bar_h, m.w, bar_h)
+                fill_with(if dark_m { rgb(0.19, 0.20, 0.22, 1.0) } else { rgb(0.93, 0.94, 0.96, 1.0) })
+                Mac.rect_fill(bar_r)
+                if is_chrome {
+                    fill_round(rect(m.x + 18.0, m.max_y() - 7.5, 22.0, 6.0), 2.5, if dark_m { rgb(0.28, 0.29, 0.32, 1.0) } else { plain_white() })
+                } else {
+                    // Centered address pill
+                    fill_round(rect(m.mid_x() - 18.0, m.max_y() - 8.5, 36.0, 6.0), 3.0, if dark_m { white(1.0, 0.12) } else { plain_white() })
+                }
+            }
+            // Tiny traffic light dots
+            let dot_y = m.max_y() - 6.0
+            fill_oval(rect(m.x + 4.5, dot_y, 3.0, 3.0), rgb(1.0, 0.37, 0.34, 1.0))
+            fill_oval(rect(m.x + 9.0, dot_y, 3.0, 3.0), rgb(1.0, 0.74, 0.18, 1.0))
+            fill_oval(rect(m.x + 13.5, dot_y, 3.0, 3.0), rgb(0.16, 0.78, 0.25, 1.0))
+            restore_state()
+        } else {
+            // Real device PNG frame thumbnail with vibrant miniature wallpaper inside its screen!
+            let frame = frame_image_cached(p.id, p.default_variant)
+            if frame != 0 {
+                let fs = image_size(frame)
+                let pad_s = 5.0
+                let aw = stage.w - pad_s * 2.0
+                let ah = stage.h - pad_s * 2.0
+                let k = std.f64.min(aw / std.f64.max(1.0, fs.x), ah / std.f64.max(1.0, fs.y))
+                let fw = fs.x * k
+                let fh = fs.y * k
+                let fx = stage.x + (stage.w - fw) * 0.5
+                let fy = stage.y + (stage.h - fh) * 0.5
+                // Paint vibrant mini screen behind the transparent screen cutout
+                let sw = fw / std.f64.max(0.01, p.frame_w)
+                let sh = fh / std.f64.max(0.01, p.frame_h)
+                let sx = fx - p.frame_left * sw
+                let sy_top = -p.frame_top * sh
+                let sy = fy + fh - sy_top - sh
+                let sr = rect(sx, sy, sw, sh)
+                let cr = std.f64.min(sw, sh) * (p.corner_pct / 100.0)
+                save_state()
+                clip_to(round_rect(sr, cr))
+                draw_mini_bg(sr, "ocean")
+                restore_state()
+                draw_image(frame, rect(fx, fy, fw, fh), Rect {}, OVER)
+            }
+        }
+        restore_state()
+
+        // Name + size guidance footer
+        let n_style = attrs_para(font(10.5, SEMIBOLD), if on { plain_white() } else { white(0.88, 1.0) }, 0, 4)
+        let g_style = attrs_para(digits(9.0, REGULAR), if on { white(0.75, 1.0) } else { white(0.48, 1.0) }, 0, 4)
+        draw_text_in(ns(p.name), rect(7.0, 15.0, b.w - 14.0, 14.0), n_style)
+        draw_text_in(ns(p.guidance), rect(7.0, 4.0, b.w - 14.0, 12.0), g_style)
+    }
+}
+
+@c_fn("lc_preset_card_mouse")
+pub fn lc_preset_card_mouse(this: u64, cmd: u64, event: u64) {
+    provide { Mac, macui.AppKit } {
+        let e = prop(this, c"lcEditor")
+        let all = mockup_presets()
+        let i = msg(this, c"tag")
+        if i >= all.len() { return }
+        let p = all[i]
+        let v = prop(e, c"lcCanvas")
+        let c = canvas(v)
+        c.scene.mockup.preset = p.id.clone()
+        c.scene.mockup.variant = resolve_variant(p, "")
+        c.mockup_draft = c.scene.mockup.clone()
+        set_prop(e, c"lcMockupCat", ns(p.category))
+        let copy = c.clone()
+        keep(v, move c)
+        rebuild_left_sidebar(e, copy, false)
+        fit_editor_canvas(e)
+    }
+}
+
+// ---- Visual 3D Tilted Layout Card (Shots-style miniature tilted preview!) ----
+
+@c_fn("lc_layout_card_draw")
+pub fn lc_layout_card_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
+    provide { Mac, macui.AppKit } {
+        let b = bounds(this)
+        let idx = msg(this, c"tag")
+        let lays = mockup_layouts()
+        if idx >= lays.len() { return }
+        let lay = lays[idx]
+        let on = prop(this, c"lcSelected") != 0
+        let e = prop(this, c"lcEditor")
+        let bg_id = "shots"
+        if e != 0 {
+            let v = prop(e, c"lcCanvas")
+            if v != 0 { bg_id = canvas(v).scene.mockup.bg }
+        }
+
+        let inner = b.inset(1.5, 1.5)
+        save_state()
+        clip_to(round_rect(inner, 8.0))
+        draw_mini_bg(inner, bg_id)
+
+        // Project a miniature mockup card using the exact 3D tilt angles of this layout!
+        let mw = inner.w * 0.54
+        let mh = inner.h * 0.54
+        let q = project_quad(mw, mh, lay.tilt_x, lay.tilt_y, lay.tilt_z)
+        let scale = std.f64.min((inner.w - 14.0) / q.width(), (inner.h - 14.0) / q.height())
+        let ox = inner.mid_x() - (q.min_x + q.width() * 0.5) * scale
+        let oy = inner.mid_y() - (q.min_y + q.height() * 0.5) * scale
+
+        let poly = path()
+        move_to(poly, ox + q.tl.x * scale, oy + q.tl.y * scale)
+        line_to(poly, ox + q.tr.x * scale, oy + q.tr.y * scale)
+        line_to(poly, ox + q.br.x * scale, oy + q.br.y * scale)
+        line_to(poly, ox + q.bl.x * scale, oy + q.bl.y * scale)
+        call(poly, c"closePath")
+
+        save_state()
+        shadow(0.45, 7.0, -3.0)
+        fill_with(rgb(0.11, 0.12, 0.15, 0.96))
+        fill(poly)
+        restore_state()
+        stroke_with(white(1.0, 0.55))
+        width(poly, 1.0)
+        stroke(poly)
+
+        // Mini inner highlight bar near top of projected card
+        let t_in = 0.24
+        let l1x = q.tl.x + (q.bl.x - q.tl.x) * t_in
+        let l1y = q.tl.y + (q.bl.y - q.tl.y) * t_in
+        let r1x = q.tr.x + (q.br.x - q.tr.x) * t_in
+        let r1y = q.tr.y + (q.br.y - q.tr.y) * t_in
+        let bar = path()
+        stroke_with(white(1.0, 0.30))
+        width(bar, 1.0)
+        move_to(bar, ox + l1x * scale, oy + l1y * scale)
+        line_to(bar, ox + r1x * scale, oy + r1y * scale)
+        stroke(bar)
+        restore_state()
+
+        // Crisp selection ring
+        stroke_with(if on { plain_white() } else { white(1.0, 0.16) })
+        let ring = round_rect(b.inset(1.0, 1.0), 8.5)
+        width(ring, if on { 1.75 } else { 0.75 })
+        stroke(ring)
+    }
+}
+
+@c_fn("lc_layout_card_mouse")
+pub fn lc_layout_card_mouse(this: u64, cmd: u64, event: u64) {
+    provide { Mac, macui.AppKit } {
+        let e = prop(this, c"lcEditor")
+        let lays = mockup_layouts()
+        let i = msg(this, c"tag")
+        if i >= lays.len() { return }
+        let l = lays[i]
+        let v = prop(e, c"lcCanvas")
+        let c = canvas(v)
+        c.scene.mockup.layout = l.id.clone()
+        c.scene.mockup.tilt_x = l.tilt_x
+        c.scene.mockup.tilt_y = l.tilt_y
+        c.scene.mockup.tilt_z = l.tilt_z
+        c.scene.mockup.zoom = l.zoom
+        c.mockup_draft = c.scene.mockup.clone()
+        let copy = c.clone()
+        keep(v, move c)
+        rebuild_right_sidebar(e, copy, false)
+        fit_editor_canvas(e)
+    }
+}
+
+// ---- Visual Proportional Aspect Ratio Shape Tile ----
+
+@c_fn("lc_aspect_tile_draw")
+pub fn lc_aspect_tile_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
+    provide { Mac, macui.AppKit } {
+        let b = bounds(this)
+        let idx = msg(this, c"tag")
+        if idx >= PANEL_ASPECTS.len() { return }
+        let aspect = PANEL_ASPECTS[idx]
+        let on = prop(this, c"lcSelected") != 0
+
+        pill(b.inset(0.5, 0.5), 8.0, if on { white(1.0, 0.14) } else { white(1.0, 0.04) }, if on { white(1.0, 0.65) } else { white(1.0, 0.09) }, if on { 1.25 } else { 0.7 })
+
+        // Draw proportional shape box in top area
+        let box_area_y = 17.0
+        let max_h = 18.0
+        let sz_pair: (f64, f64) = match aspect {
+            "4:3" => (20.0, 15.0)
+            "16:9" => (24.0, 13.5)
+            "1:1" => (16.0, 16.0)
+            "9:16" => (10.5, 18.0)
+            "3:2" => (22.0, 14.5)
+            _ => (19.0, 14.0)
+        }
+        let (rw, rh) = sz_pair
+        let shape_r = rect(b.mid_x() - rw * 0.5, box_area_y + (max_h - rh) * 0.5, rw, rh)
+        let p = round_rect(shape_r, 2.5)
+        fill_with(if on { white(1.0, 0.22) } else { white(1.0, 0.07) })
+        fill(p)
+        stroke_with(if on { plain_white() } else { white(0.70, 0.65) })
+        width(p, if on { 1.25 } else { 1.0 })
+        if aspect == "auto" {
+            // Subtle inner corner dots for "Auto" adaptive frame
+            stroke(p)
+            fill_oval(rect(shape_r.mid_x() - 1.5, shape_r.mid_y() - 1.5, 3.0, 3.0), if on { plain_white() } else { white(0.70, 0.75) })
+        } else {
+            stroke(p)
+        }
+
+        let lbl = if aspect == "auto" { "Auto" } else { aspect }
+        let style = attrs_para(digits(9.5, if on { SEMIBOLD } else { MEDIUM }), if on { plain_white() } else { white(0.68, 1.0) }, 1, 4)
+        draw_text_in(ns(lbl), rect(2.0, 3.0, b.w - 4.0, 12.0), style)
+    }
+}
+
+@c_fn("lc_aspect_tile_mouse")
+pub fn lc_aspect_tile_mouse(this: u64, cmd: u64, event: u64) {
+    provide { Mac, macui.AppKit } {
+        let e = prop(this, c"lcEditor")
+        let idx = msg(this, c"tag")
+        if idx >= PANEL_ASPECTS.len() { return }
+        let v = prop(e, c"lcCanvas")
+        let c = canvas(v)
+        c.scene.mockup.aspect = PANEL_ASPECTS[idx].clone()
+        c.mockup_draft = c.scene.mockup.clone()
+        let copy = c.clone()
+        keep(v, move c)
+        rebuild_right_sidebar(e, copy, false)
+        fit_editor_canvas(e)
+    }
+}
+
+// ---- Sleek macOS-style Pill Toggle Switch ----
+
+@c_fn("lc_mockup_toggle_draw")
+pub fn lc_mockup_toggle_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
+    provide { Mac, macui.AppKit } {
+        let b = bounds(this)
+        let on = prop(this, c"lcOn") != 0
+        let track = if on { rgb(0.20, 0.78, 0.35, 0.92) } else { white(1.0, 0.18) }
+        fill_round(b, b.h * 0.5, track)
+        let d = b.h - 4.0
+        let kx = if on { b.w - d - 2.0 } else { 2.0 }
+        fill_oval(rect(kx, 2.0, d, d), plain_white())
+    }
+}
+
+@c_fn("lc_mockup_toggle_mouse")
+pub fn lc_mockup_toggle_mouse(this: u64, cmd: u64, event: u64) {
+    provide { Mac, macui.AppKit } {
+        let e = prop(this, c"lcEditor")
+        let v = prop(e, c"lcCanvas")
+        let c = canvas(v)
+        c.scene.mockup.hide_outer_bg = !c.scene.mockup.hide_outer_bg
+        set_prop(v, c"lcSrcRep", 0)
+        c.mockup_draft = c.scene.mockup.clone()
+        let copy = c.clone()
+        keep(v, move c)
+        rebuild_left_sidebar(e, copy, false)
+        fit_editor_canvas(e)
+    }
+}
+
+// ---- Refined Shots-Style Pill Slider ----
+
+@c_fn("lc_mockup_slider_draw")
+pub fn lc_mockup_slider_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
+    provide { Mac, macui.AppKit } {
+        let b = bounds(this)
+        let norm = std.f64.clamp(real(this, c"lcValue"), 0.0, 1.0)
+        pill(b.inset(0.5, 0.5), 7.5, white(1.0, 0.05), white(1.0, 0.09), 0.7)
+        let fill_w = std.f64.max(3.0, (b.w - 2.0) * norm)
+        save_state()
+        clip_to(round_rect(b.inset(1.0, 1.0), 6.5))
+        fill_with(white(1.0, 0.13))
+        Mac.rect_fill(rect(1.0, 1.0, fill_w, b.h - 2.0))
+        // Crisp thin thumb line at current value position
+        let tx = std.f64.clamp(fill_w - 1.5, 3.0, b.w - 5.0)
+        fill_round(rect(tx, 5.0, 2.0, b.h - 10.0), 1.0, white(1.0, 0.65))
+        restore_state()
+
+        let lbl = prop(this, c"lcLabel")
+        let val = prop(this, c"lcReadout")
+        let left_s = attrs(font(11.0, MEDIUM), white(0.76, 1.0))
+        let right_s = attrs_para(digits(11.0, MEDIUM), white(0.92, 1.0), 2, 4)
+        let th = measure(lit(c"Ag"), left_s).y
+        let ty = std.f64.floor((b.h - th) * 0.5)
+        if lbl != 0 { draw_text(lbl, 9.0, ty, left_s) }
+        if val != 0 { draw_text_in(val, rect(b.w - 64.0, ty, 55.0, th + 2.0), right_s) }
+    }
+}
+
+@c_fn("lc_mockup_slider_mouse")
+pub fn lc_mockup_slider_mouse(this: u64, cmd: u64, event: u64) {
+    provide { Mac, macui.AppKit } {
+        let b = bounds(this)
+        let x = std.f64.clamp(event_point(this, event).x / std.f64.max(1.0, b.w), 0.0, 1.0)
+        set_real(this, c"lcValue", x)
+        let e = prop(this, c"lcEditor")
+        let v = prop(e, c"lcCanvas")
+        let c = canvas(v)
+        let tag = msg(this, c"tag")
+        let txt = ""
+        if tag == SL_TILT_X {
+            c.scene.mockup.tilt_x = std.f64.round(x * 90.0 - 45.0)
+            c.scene.mockup.layout = "custom"
+            txt = "${round_i64(c.scene.mockup.tilt_x)}°"
+        } else if tag == SL_TILT_Y {
+            c.scene.mockup.tilt_y = std.f64.round(x * 90.0 - 45.0)
+            c.scene.mockup.layout = "custom"
+            txt = "${round_i64(c.scene.mockup.tilt_y)}°"
+        } else if tag == SL_TILT_Z {
+            c.scene.mockup.tilt_z = std.f64.round(x * 60.0 - 30.0)
+            c.scene.mockup.layout = "custom"
+            txt = "${round_i64(c.scene.mockup.tilt_z)}°"
+        } else if tag == SL_ZOOM {
+            c.scene.mockup.zoom = std.f64.round((0.5 + x * 1.5) * 100.0) / 100.0
+            txt = "${round_i64(c.scene.mockup.zoom * 100.0)}%"
+        } else if tag == SL_PADDING {
+            c.scene.mockup.padding = std.f64.round(x * 180.0)
+            txt = "${round_i64(c.scene.mockup.padding)} pt"
+        } else if tag == SL_SHADOW {
+            c.scene.mockup.shadow = std.f64.round(x * 100.0)
+            txt = "${round_i64(c.scene.mockup.shadow)}%"
+        } else if tag == SL_RADIUS {
+            c.scene.mockup.radius = std.f64.round(x * 48.0)
+            txt = "${round_i64(c.scene.mockup.radius)} pt"
+        }
+        set_prop(this, c"lcReadout", ns(txt))
+        redraw(this)
+        let is_up = cmd == sel(c"mouseUp:")
+        c.mockup_scrubbing = !is_up
+        c.mockup_draft = c.scene.mockup.clone()
+        keep(v, move c)
+        if is_up {
+            fit_editor_canvas(e)
+        } else {
+            refresh_size_label_only(e)
+        }
+    }
+}
+
+// ---- Background Swatches ----
+
+@c_fn("lc_bg_swatch_draw")
+pub fn lc_bg_swatch_draw(this: u64, cmd: u64, dx: f64, dy: f64, dw: f64, dh: f64) {
+    provide { Mac, macui.AppKit } {
+        let b = bounds(this)
+        let idx = msg(this, c"tag")
+        let all = mockup_backgrounds()
+        if idx >= all.len() { return }
+        let bg = all[idx]
+        let inner = b.inset(1.5, 1.5)
+        save_state()
+        clip_to(round_rect(inner, 6.5))
+        if bg.kind == "transparent" {
+            fill_with(rgb(0.24, 0.24, 0.28, 1.0))
+            Mac.rect_fill(inner)
+            fill_with(rgb(0.36, 0.36, 0.42, 1.0))
+            let sq = 6.0
+            for r in 0..5 {
+                for col in 0..7 {
+                    if (r + col) % 2 == 0 {
+                        Mac.rect_fill(rect(inner.x + col.to_f64() * sq, inner.y + r.to_f64() * sq, sq, sq))
+                    }
+                }
+            }
+        } else if bg.kind == "extend" {
+            let e = prop(this, c"lcEditor")
+            let v = if e != 0 { prop(e, c"lcCanvas") } else { 0 }
+            let src_rep = if v != 0 { mockup_src_rep(v) } else { 0 }
+            let pal: [u8; 9] = [56, 65, 82, 91, 107, 130, 31, 41, 55]
+            if src_rep != 0 {
+                let p = pixels_of(src_rep)
+                if p.at != 0 && p.w > 0 && p.h > 0 {
+                    let _ = Mac.core_extract_edge_palette(p.at, p.len(), p.w.to_u32(), p.h.to_u32(), mut pal, 9)
+                }
+            }
+            let c1 = rgb(pal[0].to_f64() / 255.0, pal[1].to_f64() / 255.0, pal[2].to_f64() / 255.0, 1.0)
+            let c2 = rgb(pal[3].to_f64() / 255.0, pal[4].to_f64() / 255.0, pal[5].to_f64() / 255.0, 1.0)
+            let c3 = rgb(pal[6].to_f64() / 255.0, pal[7].to_f64() / 255.0, pal[8].to_f64() / 255.0, 1.0)
+            gradient_in(gradient([c1, c2, c3]), inner, -90.0)
+            draw_symbol(c"sparkles", 11.0, SEMIBOLD, white(1.0, 0.92), inner.x + (inner.w - 11.0) * 0.5, inner.h + 3.0)
+        } else if bg.kind == "solid" {
+            fill_with(ink(parse_hex(bg.c1, ACCENT)))
+            Mac.rect_fill(inner)
+        } else {
+            let c1 = parse_hex(bg.c1, ACCENT)
+            let c2 = parse_hex(bg.c2, ACCENT)
+            let c3 = parse_hex(bg.c3, ACCENT)
+            gradient_in(gradient([ink(c1), ink(c2), ink(c3)]), inner, bg.angle)
+        }
+        restore_state()
+        let on = prop(this, c"lcSelected") != 0
+        stroke_with(if on { plain_white() } else { white(1.0, 0.18) })
+        let ring = round_rect(b.inset(1.0, 1.0), 7.0)
+        width(ring, if on { 1.75 } else { 0.75 })
+        stroke(ring)
+    }
+}
+
+@c_fn("lc_bg_swatch_mouse")
+pub fn lc_bg_swatch_mouse(this: u64, cmd: u64, event: u64) {
+    provide { Mac, macui.AppKit } {
+        let e = prop(this, c"lcEditor")
+        let idx = msg(this, c"tag")
+        let all = mockup_backgrounds()
+        if idx >= all.len() { return }
+        let v = prop(e, c"lcCanvas")
+        let c = canvas(v)
+        c.scene.mockup.bg = all[idx].id.clone()
+        c.mockup_draft = c.scene.mockup.clone()
+        let copy = c.clone()
+        keep(v, move c)
+        rebuild_left_sidebar(e, copy, false)
+        // Refresh right sidebar layout thumbnails so they show the newly chosen background!
+        rebuild_right_sidebar(e, copy, false)
+    }
+}
+
+// ---- Actions ----
+
+@c_fn("lc_mockup_action")
+pub fn lc_mockup_action(this: u64, cmd: u64, sender: u64) {
+    provide { Mac, macui.AppKit } {
+        let v = prop(this, c"lcCanvas")
+        if v == 0 { return }
+        if cmd == sel(c"controlTextDidChange:") {
+            let field = prop(this, c"lcMockupUrlField")
+            if field != 0 {
+                let c = canvas(v)
+                c.scene.mockup.url = text_of(msg(field, c"stringValue"))
+                c.mockup_draft = c.scene.mockup.clone()
+                keep(v, move c)
+            }
+            return
+        }
+        if cmd == sel(c"actMockupOff:") {
+            let c = canvas(v)
+            c.scene.mockup.preset = ""
+            keep(v, move c)
+            select_tool(this, .Select)
+            return
+        }
+        let c = canvas(v)
+        let touch_left = false
+        let touch_right = false
+        if cmd == sel(c"actMockupCat:") {
+            let cats = mockup_categories()
+            let i = msg(sender, c"tag")
+            if i < cats.len() {
+                let cat = cats[i]
+                set_prop(this, c"lcMockupCat", ns(cat))
+                let cur_p = find_mockup_preset(c.scene.mockup.preset) ?? fallback_preset()
+                if cur_p.category != cat {
+                    let list = presets_in_category(cat)
+                    if !list.is_empty() {
+                        c.scene.mockup.preset = list[0].id.clone()
+                        c.scene.mockup.variant = resolve_variant(list[0], "")
+                    }
+                }
+                touch_left = true
+            }
+        } else if cmd == sel(c"actMockupVariant:") {
+            let p = find_mockup_preset(c.scene.mockup.preset) ?? fallback_preset()
+            let i = msg(sender, c"tag")
+            if i < p.variants.len() {
+                c.scene.mockup.variant = p.variants[i].clone()
+                touch_left = true
+            }
+        } else if cmd == sel(c"actMockupFit:") {
+            let i = msg(sender, c"tag")
+            if i < FIT_MODES.len() {
+                c.scene.mockup.fit = FIT_MODES[i].clone()
+                touch_left = true
+            }
+        } else if cmd == sel(c"actMockupResetTilt:") {
+            c.scene.mockup.layout = "flat"
+            c.scene.mockup.tilt_x = 0.0
+            c.scene.mockup.tilt_y = 0.0
+            c.scene.mockup.tilt_z = 0.0
+            c.scene.mockup.zoom = 1.0
+            touch_right = true
+        }
+        c.mockup_draft = c.scene.mockup.clone()
+        let copy = c.clone()
+        keep(v, move c)
+        if touch_left { rebuild_left_sidebar(this, copy, false) }
+        if touch_right { rebuild_right_sidebar(this, copy, false) }
+        fit_editor_canvas(this)
+    }
+}
+
+pub fn install_mockup_classes(editor_class: u64) needs { Mac, macui.AppKit } {
+    let sl = class_begin(c"LancetMockupSlider", c"NSControl")
+    if sl != 0 {
+        method(sl, c"drawRect:", DRAW, Mac.mockup_slider_draw_cb().raw())
+        let m = Mac.mockup_slider_mouse_cb().raw()
+        method(sl, c"mouseDown:", VOID_OBJ, m)
+        method(sl, c"mouseDragged:", VOID_OBJ, m)
+        method(sl, c"mouseUp:", VOID_OBJ, m)
+        Mac.register_class(sl)
+    }
+    let sw = class_begin(c"LancetBgSwatch", c"NSControl")
+    if sw != 0 {
+        method(sw, c"drawRect:", DRAW, Mac.bg_swatch_draw_cb().raw())
+        method(sw, c"mouseDown:", VOID_OBJ, Mac.bg_swatch_mouse_cb().raw())
+        Mac.register_class(sw)
+    }
+    let pc = class_begin(c"LancetPresetCard", c"NSControl")
+    if pc != 0 {
+        method(pc, c"drawRect:", DRAW, Mac.preset_card_draw_cb().raw())
+        method(pc, c"mouseDown:", VOID_OBJ, Mac.preset_card_mouse_cb().raw())
+        Mac.register_class(pc)
+    }
+    let lc = class_begin(c"LancetLayoutCard", c"NSControl")
+    if lc != 0 {
+        method(lc, c"drawRect:", DRAW, Mac.layout_card_draw_cb().raw())
+        method(lc, c"mouseDown:", VOID_OBJ, Mac.layout_card_mouse_cb().raw())
+        Mac.register_class(lc)
+    }
+    let at_c = class_begin(c"LancetAspectTile", c"NSControl")
+    if at_c != 0 {
+        method(at_c, c"drawRect:", DRAW, Mac.aspect_tile_draw_cb().raw())
+        method(at_c, c"mouseDown:", VOID_OBJ, Mac.aspect_tile_mouse_cb().raw())
+        Mac.register_class(at_c)
+    }
+    let tg = class_begin(c"LancetMockupToggle", c"NSControl")
+    if tg != 0 {
+        method(tg, c"drawRect:", DRAW, Mac.mockup_toggle_draw_cb().raw())
+        method(tg, c"mouseDown:", VOID_OBJ, Mac.mockup_toggle_mouse_cb().raw())
+        Mac.register_class(tg)
+    }
+    if editor_class != 0 {
+        let a = Mac.mockup_action_cb().raw()
+        method(editor_class, c"actMockupOff:", VOID_OBJ, a)
+        method(editor_class, c"actMockupCat:", VOID_OBJ, a)
+        method(editor_class, c"actMockupVariant:", VOID_OBJ, a)
+        method(editor_class, c"actMockupFit:", VOID_OBJ, a)
+        method(editor_class, c"actMockupResetTilt:", VOID_OBJ, a)
+        method(editor_class, c"controlTextDidChange:", VOID_OBJ, a)
+    }
+}

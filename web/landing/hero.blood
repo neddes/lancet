@@ -52,22 +52,22 @@ priv fn hero(mut v: web.View<web.NoMsg>) {
             v.el("pre") { v =>
                 v.class("cli-example")
                 v.span { v => v.attr("aria-hidden", "true"); v.text("$ ") }
-                v.el("code") { v => v.text("lancet fullscreen --copy") }
+                v.el("code") { v => v.text("brew install --cask neddes/lancet/lancet") }
             }
             v.div { v =>
                 v.class("hero-actions")
                 repository(false, mut v)
-                v.a("#demo") { v =>
-                    v.raw_html(web.SafeHtml.raw_trusted(r#"<svg width="12" height="14" viewBox="0 0 12 14" fill="currentColor" aria-hidden="true"><path d="M1 1L11 7L1 13Z"/></svg>"#))
-                    v.text("Watch demo · 20s")
+                v.a("/download") { v =>
+                    v.text("Download DMG")
                 }
             }
             v.p { v =>
                 v.class("requires")
-                v.text("Free and open source")
+                v.text("Free and open source · ")
+                v.a("/install.sh") { v => v.text("install.sh") }
                 v.el("br") { v => }
-                v.text("macOS 15+ · Apple silicon · ")
-                v.a("https://blood-lang.org/") { v => v.text("Blood compiler") }
+                v.text("macOS 15+ · Apple silicon · pure ")
+                v.a("https://blood-lang.org/") { v => v.text("Blood") }
             }
         }
     }

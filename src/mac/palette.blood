@@ -15,6 +15,7 @@ priv fn entries() -> Vec<Entry> {
         Entry { title: "Active Window", sym: c"macwindow", keys: "⇧ ⌘ 3", run: .Take(.ActiveWindow) },
         Entry { title: "Scrolling", sym: c"scroll", keys: "⇧ ⌘ 4", run: .Take(.Scrolling) },
         Entry { title: "Instant Text/QR", sym: c"text.viewfinder", keys: "⌃ ⌥ ⌘ O", run: .Take(.Recognize) },
+        Entry { title: "Mockup Studio", sym: c"macbook.and.iphone", keys: "U", run: .Tool(.Mockup) },
         Entry { title: "Magnifier", sym: c"plus.magnifyingglass", keys: "M", run: .Tool(.Magnifier) },
         Entry { title: "Blur/Erase", sym: c"checkerboard.rectangle", keys: "B", run: .Tool(.Blur) },
         Entry { title: "Highlighter", sym: c"highlighter", keys: "H", run: .Tool(.Highlighter) },

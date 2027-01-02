@@ -73,6 +73,23 @@ pub fn open_editor(image: u64, scale: f64) needs { Mac, macui.AppKit } {
     set_global(c"lcLastEditor", e)
     show_editor(e)
 }
+
+/// Opens the editor straight into Mockup Studio with `spec` pre-loaded.
+pub fn open_editor_mockup(image: u64, scale: f64, spec: MockupSpec) needs { Mac, macui.AppKit } {
+    if image == 0 { return }
+    open_editor(image, scale)
+    let e = last_editor()
+    if e == 0 { return }
+    let v = prop(e, c"lcCanvas")
+    let c = canvas(v)
+    c.scene.mockup = spec.clone()
+    c.mockup_draft = spec.clone()
+    keep(v, move c)
+    if find_mockup_preset(spec.preset) is .Some(p) {
+        set_prop(e, c"lcMockupCat", ns(p.category))
+    }
+    select_tool(e, .Mockup)
+}
 /// Puts an editor on screen, one that was closed too: it comes back as it was, marks and all.
 priv fn show_editor(e: u64) needs { Mac, macui.AppKit } {
     let v = prop(e, c"lcCanvas")
@@ -107,6 +124,7 @@ priv fn build(e: u64, win: u64, image: u64, scale: f64, zoom: f64) needs { Mac, 
     build_top(e, root, b)
     build_foot(e, root, b)
     build_dock(e, root, b)
+    build_mockup_panel(e, root, b)
     select_tool(e, .Select)
 }
 
@@ -180,13 +198,13 @@ priv fn build_foot(e: u64, root: u64, b: Rect) needs { Mac, macui.AppKit } {
 }
 
 /// The tools in the order of their button tags.
-priv const TOOLS: [ToolKind; 15] = [
-    .Select, .Arrow, .Text, .Measure, .Rect, .Backdrop, .Pen, .Magnifier,
+priv const TOOLS: [ToolKind; 16] = [
+    .Select, .Arrow, .Text, .Measure, .Rect, .Backdrop, .Mockup, .Pen, .Magnifier,
     .Blur, .Highlighter, .Spotlight, .Counter, .Oval, .Line, .Crop,
 ]
 @derive(Copy)
 priv struct DockItem { pub tool: ToolKind, pub sym: std.ffi.CStr, pub tip: std.ffi.CStr, pub gap: bool = false }
-priv const DOCK: [DockItem; 8] = [
+priv const DOCK: [DockItem; 9] = [
     DockItem { tool: .Select, sym: c"cursorarrow", tip: c"Select / Move (V)" },
     DockItem { tool: .Arrow, sym: c"arrow.up.right", tip: c"Arrow (A)" },
     DockItem { tool: .Text, sym: c"textformat", tip: c"Text (T)" },
@@ -194,7 +212,8 @@ priv const DOCK: [DockItem; 8] = [
     DockItem { tool: .Pen, sym: c"pencil.tip", tip: c"Freehand Pen (P)" },
     DockItem { tool: .Measure, sym: c"ruler", tip: c"Smart Pixel Measure (D)", gap: true },
     DockItem { tool: .Crop, sym: c"crop", tip: c"Crop (K)" },
-    DockItem { tool: .Backdrop, sym: c"square.dashed.inset.filled", tip: c"Backdrop / Frame (F)", gap: true },
+    DockItem { tool: .Backdrop, sym: c"square.dashed.inset.filled", tip: c"Backdrop / Frame (F)" },
+    DockItem { tool: .Mockup, sym: c"macbook.and.iphone", tip: c"Mockup Studio (U)", gap: true },
 ]
 priv const DOCK_STEP: f64 = 39.0
 priv const DOCK_GAP: f64 = 11.0
@@ -212,7 +231,7 @@ priv fn dock_button(e: u64, dock: u64, x: f64, sym: std.ffi.CStr, tip: std.ffi.C
     b
 }
 priv fn build_dock(e: u64, root: u64, b: Rect) needs { Mac, macui.AppKit } {
-    let w = 14.0 + 9.0 * DOCK_STEP + 2.0 * DOCK_GAP - 3.0
+    let w = 14.0 + 10.0 * DOCK_STEP + 2.0 * DOCK_GAP - 3.0
     let dock = floating_card(rect(std.f64.floor((b.w - w) * 0.5), FOOT + 14.0, w, 46.0), 0.48)
     stretch(dock, STICK_RIGHT + STICK_LEFT + STICK_BOTTOM)
     let buttons = new(c"NSMutableArray")
@@ -229,6 +248,7 @@ priv fn build_dock(e: u64, root: u64, b: Rect) needs { Mac, macui.AppKit } {
     }
     let _ = dock_button(e, dock, x, c"ellipsis", c"More Tools & Quick Actions (⌘K)", c"actOpenPalette:")
     set_prop(e, c"lcButtons", buttons)
+    set_prop(e, c"lcDock", dock)
     add(root, dock)
 }
 
@@ -303,7 +323,7 @@ priv fn knobs(c: Canvas) -> Knobs {
         .Arrow | .Text => Knobs { style: true }
         .Blur => Knobs { name: true, color: false, style: true }
         .Backdrop => Knobs { color: false, size: false, style: true }
-        .Select | .Crop => Knobs { color: false, size: false }
+        .Select | .Crop | .Mockup => Knobs { color: false, size: false }
         .Measure => Knobs { size: false }
         .Spotlight => Knobs { name: true, style: true, spot: true }
         .Magnifier => Knobs { name: true, color: false }
@@ -519,6 +539,25 @@ priv fn styles(seg: u64, names: [str], chosen: u64) needs { Mac, macui.AppKit } 
     call1(seg, c"setSelectedSegment:", chosen)
 }
 
+/// Public hooks used by the Mockup Studio panel.
+pub fn fit_editor_canvas(e: u64) needs { Mac, macui.AppKit } {
+    let v = prop(e, c"lcCanvas")
+    let now = scene_size(canvas(v).scene)
+    set_point(e, c"lcSeen", now)
+    fit(e, WHOLE)
+    let c = canvas(v)
+    set_text(prop(e, c"lcSize"), "${round_i64(now.x)} × ${round_i64(now.y)} pt")
+    set_text(prop(e, c"lcZoom"), "${round_i64(c.zoom * 100.0)}%")
+}
+pub fn refresh_size_label_only(e: u64) needs { Mac, macui.AppKit } {
+    let v = prop(e, c"lcCanvas")
+    let c = canvas(v)
+    let s = scene_size(c.scene)
+    set_point(e, c"lcSeen", s)
+    set_text(prop(e, c"lcSize"), "${round_i64(s.x)} × ${round_i64(s.y)} pt")
+    set_text(prop(e, c"lcZoom"), "${round_i64(c.zoom * 100.0)}%")
+}
+
 pub fn select_tool(e: u64, t: ToolKind) needs { Mac, macui.AppKit } {
     if e == 0 { return }
     let v = prop(e, c"lcCanvas")
@@ -531,10 +570,14 @@ pub fn select_tool(e: u64, t: ToolKind) needs { Mac, macui.AppKit } {
     c.scene.draft = .None
     c.tool = t
     if t == .Backdrop && c.scene.frame == .None { c.scene.frame = c.framing }
+    if t == .Mockup && !mockup_active(c.scene.mockup) {
+        c.scene.mockup = if mockup_active(c.mockup_draft) { c.mockup_draft.clone() } else { default_mockup_spec() }
+    }
     c.color = if t == .Highlighter { c.marker } else { c.paint }
     if t != .Measure { c.hover = .None }
 
     keep(v, move c)
+    refresh_mockup_panel(e)
     refresh_tools(e)
     refresh_numbers(e)
 }
@@ -731,6 +774,7 @@ pub fn lc_editor_action(this: u64, cmd: u64, sender: u64) {
         }
         else if cmd == sel(c"actResizeApply:") { resize_to(this, field_value(this, 101), field_value(this, 102)) }
         else if cmd == sel(c"windowDidResize:") {
+            layout_mockup_panel(this)
             lay_out_foot(this)
             if prop(this, c"lcFitted") != 0 {
                 fit(this, prop(this, c"lcFitted"))
@@ -866,6 +910,7 @@ pub fn install_editor_classes() needs { Mac, macui.AppKit } {
     method(e, c"actResizeApply:", VOID_OBJ, a)
     method(e, c"windowDidResize:", VOID_OBJ, a)
     method(e, c"windowWillClose:", VOID_OBJ, a)
+    install_mockup_classes(e)
     Mac.register_class(e)
 
     install_pin_classes()

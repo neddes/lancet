@@ -52,6 +52,8 @@ pub struct CliRequest {
     pub has_resize: bool = false
     pub resize_w: f64 = 0.0
     pub resize_h: f64 = 0.0
+    pub mockup_list: bool = false
+    pub mockup: MockupSpec = MockupSpec {}
 }
 
 /// What is wrong with a command, in words for the person or agent that typed it.
@@ -68,8 +70,8 @@ pub fn complaint(why: str, as_json: bool) -> str {
     "$nice\n"
 }
 
-priv const COMMANDS: [str; 11] = [
-    "fullscreen", "area", "window", "scrolling", "annotate", "windows", "ocr", "open", "prefs", "self-shot", "config",
+priv const COMMANDS: [str; 12] = [
+    "fullscreen", "area", "window", "scrolling", "annotate", "mockup", "windows", "ocr", "open", "prefs", "self-shot", "config",
 ]
 /// Marks that cover an area.
 priv const AREAS: [str; 7] = ["highlight", "blur", "pixelate", "erase", "spotlight", "rect", "oval"]
@@ -216,20 +218,22 @@ priv fn canonical_cmd(raw: str) -> str {
     if raw == "app" { return "window" }
     if raw == "fullpage" || raw == "full-page" || raw == "scroll" { return "scrolling" }
     if raw == "edit" || raw == "draw" { return "annotate" }
+    if raw == "mock" { return "mockup" }
     raw.clone()
 }
 
 /// The commands that take an option, or "" for an option that doesn't exist.
 priv fn takers(flag: str) -> str {
     match flag {
-        "--json" => "fullscreen area window scrolling annotate windows ocr open prefs self-shot"
-        "-o" | "--out" | "--open" => "fullscreen area window scrolling annotate"
-        "--copy" => "fullscreen area window scrolling annotate ocr"
+        "--json" => "fullscreen area window scrolling annotate mockup windows ocr open prefs self-shot"
+        "-o" | "--out" | "--open" => "fullscreen area window scrolling annotate mockup"
+        "--copy" => "fullscreen area window scrolling annotate mockup ocr"
         "--rect" => "fullscreen area scrolling annotate ocr"
-        "--bg" => "fullscreen window"
+        "--bg" => "fullscreen window mockup"
         "--app" | "--title" | "--id" => "window scrolling"
         "--max-height" | "--speed" => "scrolling"
         "--color" | "--stroke" | "--style" | "--border" | "--dim" | "--ops" | "--crop" | "--resize" | "--backdrop" => "annotate"
+        "--device" | "--preset" | "--browser" | "--variant" | "--url" | "--layout" | "--tilt" | "--zoom" | "--padding" | "--radius" | "--shadow" | "--aspect" | "--fit" | "--keep-outer-bg" => "mockup"
         _ => if flag.starts_with("--") && one_of(KINDS, flag[2..flag.len()]) { "annotate" } else { "" }
     }
 }
@@ -241,7 +245,11 @@ priv fn take_word(mut req: CliRequest, word: str) fails { Usage } {
         req.prefs_tab = tab.to_i32()
         return
     }
-    let wants_path = req.cmd == "annotate" || req.cmd == "ocr" || req.cmd == "open" || req.cmd == "self-shot"
+    if req.cmd == "mockup" && word == "list" && req.target_path.is_empty() && !req.mockup_list {
+        req.mockup_list = true
+        return
+    }
+    let wants_path = req.cmd == "annotate" || req.cmd == "mockup" || req.cmd == "ocr" || req.cmd == "open" || req.cmd == "self-shot"
     if !wants_path || !req.target_path.is_empty() { fail Usage { why: "unexpected '$word' (run 'lancet help')" } }
     req.target_path = word.clone()
 }
@@ -296,7 +304,10 @@ priv fn mark_for(kind: str, flag: str, v: str, mut pen: Pen) -> AnnotateOp fails
 pub fn read_request(args: [str]) -> CliRequest fails { Usage } {
     let req = CliRequest { cmd: canonical_cmd(args[0]) }
     if !one_of(COMMANDS, req.cmd) { fail Usage { why: "unknown command '${args[0]}' (run 'lancet help')" } }
+    if req.cmd == "mockup" { req.mockup = default_mockup_spec() }
     let pen = Pen {}
+    let explicit_tilt = false
+    let explicit_zoom = false
     let i: u64 = 1
     while i < args.len() {
         let a = args[i].clone()
@@ -308,10 +319,11 @@ pub fn read_request(args: [str]) -> CliRequest fails { Usage } {
         let who = takers(a)
         if who.is_empty() { fail Usage { why: "unknown option '$a' (run 'lancet help')" } }
         if !one_of(who.split(" "), req.cmd) { fail Usage { why: "$a doesn't work with 'lancet ${req.cmd}' (run 'lancet help')" } }
-        if a == "--json" || a == "--copy" || a == "--open" {
+        if a == "--json" || a == "--copy" || a == "--open" || a == "--keep-outer-bg" {
             if a == "--json" { req.json_out = true }
             else if a == "--copy" { req.copy = true }
-            else { req.open_editor = true }
+            else if a == "--open" { req.open_editor = true }
+            else { req.mockup.hide_outer_bg = false }
             continue
         }
         if i >= args.len() || args[i].starts_with("--") { fail Usage { why: "$a needs a value (run 'lancet help')" } }
@@ -319,7 +331,75 @@ pub fn read_request(args: [str]) -> CliRequest fails { Usage } {
         i += 1
         match a {
             "-o" | "--out" => req.out_path = v
-            "--bg" => req.bg_override = choose(a, v, BACKGROUNDS)?
+            "--bg" => if req.cmd == "mockup" {
+                if !is_valid_mockup_bg(v) {
+                    fail Usage { why: "invalid --bg '$v' (use match, shots, sunset, cosmic, ocean, aurora, mint, peach, midnight, slate, paper, wallpaper, transparent, #RRGGBB, or grad:#HEX1,#HEX2)" }
+                }
+                req.mockup.bg = v
+            } else {
+                req.bg_override = choose(a, v, BACKGROUNDS)?
+            }
+            "--device" | "--preset" | "--browser" => {
+                let .Some(p) = find_mockup_preset(v) else {
+                    fail Usage { why: "unknown mockup preset '$v' (run 'lancet mockup list' to see all browsers and devices)" }
+                }
+                req.mockup.preset = p.id
+            }
+            "--variant" => req.mockup.variant = v
+            "--url" => req.mockup.url = v
+            "--layout" => {
+                let .Some(l) = find_mockup_layout(v) else {
+                    fail Usage { why: "invalid --layout '$v' (use flat, tilt-left, tilt-right, angle-left, angle-right, lean-back, isometric)" }
+                }
+                req.mockup.layout = l.id
+                if !explicit_tilt {
+                    req.mockup.tilt_x = l.tilt_x
+                    req.mockup.tilt_y = l.tilt_y
+                    req.mockup.tilt_z = l.tilt_z
+                }
+                if !explicit_zoom { req.mockup.zoom = l.zoom }
+            }
+            "--tilt" => {
+                let parts = v.split(",")
+                let n = if parts.len() == 3 { numbers(a, v, 3, "x,y[,z]")? } else { numbers(a, v, 2, "x,y[,z]")? }
+                if n[0] < -45.0 || n[0] > 45.0 || n[1] < -45.0 || n[1] > 45.0 {
+                    fail Usage { why: "invalid --tilt '$v' (x and y must be -45 to 45 degrees)" }
+                }
+                let tz = if n.len() == 3 { n[2] } else { 0.0 }
+                if tz < -30.0 || tz > 30.0 {
+                    fail Usage { why: "invalid --tilt '$v' (z must be -30 to 30 degrees)" }
+                }
+                req.mockup.tilt_x = n[0]
+                req.mockup.tilt_y = n[1]
+                req.mockup.tilt_z = tz
+                req.mockup.layout = "custom"
+                explicit_tilt = true
+            }
+            "--zoom" => {
+                let z = numbers(a, v, 1, "a number")?[0]
+                if z < 0.5 || z > 2.0 { fail Usage { why: "invalid --zoom '$v' (expected 0.5 to 2.0)" } }
+                req.mockup.zoom = z
+                explicit_zoom = true
+            }
+            "--padding" => {
+                let pad = numbers(a, v, 1, "a number")?[0]
+                if pad < 0.0 || pad > 240.0 { fail Usage { why: "invalid --padding '$v' (expected 0 to 240)" } }
+                req.mockup.padding = pad
+            }
+            "--radius" => {
+                let rad = numbers(a, v, 1, "a number")?[0]
+                if rad < 0.0 || rad > 48.0 { fail Usage { why: "invalid --radius '$v' (expected 0 to 48)" } }
+                req.mockup.radius = rad
+            }
+            "--shadow" => req.mockup.shadow = whole(a, v, 0, 100)?.to_f64()
+            "--aspect" => {
+                if !is_valid_aspect(v) { fail Usage { why: "invalid --aspect '$v' (use auto, 4:3, 16:9, 16:10, 1:1, 9:16, 3:2)" } }
+                req.mockup.aspect = std.text.lower(v.trim())
+            }
+            "--fit" => {
+                if !is_valid_fit(v) { fail Usage { why: "invalid --fit '$v' (use smart, fill, contain)" } }
+                req.mockup.fit = std.text.lower(v.trim())
+            }
             "--app" => req.app_filter = v
             "--title" => req.title_filter = v
             "--id" => req.window_id = whole(a, v, 1, 4294967295)?
@@ -367,6 +447,19 @@ pub fn read_request(args: [str]) -> CliRequest fails { Usage } {
     }
     if (req.cmd == "annotate" || req.cmd == "open") && req.target_path.is_empty() {
         fail Usage { why: "which picture? (lancet ${req.cmd} <IMAGE_PATH>)" }
+    }
+    if req.cmd == "mockup" && !req.mockup_list {
+        if req.target_path.is_empty() {
+            fail Usage { why: "which picture? (lancet mockup <IMAGE_PATH> or 'lancet mockup list')" }
+        }
+        if !req.mockup.variant.is_empty() {
+            if find_mockup_preset(req.mockup.preset) is .Some(p) {
+                if !p.variants.is_empty() && !has_variant(p, req.mockup.variant) {
+                    fail Usage { why: "unknown --variant '${req.mockup.variant}' for ${p.id} (use ${listed(p.variants.view_of())})" }
+                }
+                req.mockup.variant = resolve_variant(p, req.mockup.variant)
+            }
+        }
     }
     if req.cmd == "ocr" && req.has_rect && !req.target_path.is_empty() {
         fail Usage { why: "--rect reads part of the screen, not of a picture (crop it first with 'lancet annotate --crop')" }

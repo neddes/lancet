@@ -92,6 +92,12 @@ lancet annotate input.png \
   --measure 420,420 \
   -o annotated.png --json
 
+# Mockup Studio (browsers & devices with size guidance, backgrounds & 3D tilt)
+lancet mockup list --json
+lancet mockup shot.png --browser safari-light --url lancet.app --bg shots --layout tilt-left -o browser.png --json
+lancet mockup app.png --device iphone-18-pro --variant glacier --bg cosmic --tilt 8,-18,4 --aspect 4:3 -o phone.png --json
+lancet mockup web.png --device macbook-pro-14 --variant space-black --bg sunset --open
+
 # Local Apple Vision OCR + QR recognition. "boxes" says where each line is, in the points annotate uses
 lancet ocr image.png --json
 lancet ocr --rect 0,0,800,600 --copy
@@ -121,6 +127,28 @@ Coordinates are points from the top left, so half the pixels of a Retina picture
 - `src/main.blood`, `src/bench.blood`, `src/core_tests.blood` — command line, benchmarks, and Blood unit tests.
 - `src/mac/` — The Mac app itself, also in Blood. It calls Apple's frameworks (AppKit, ScreenCaptureKit, Vision, Carbon hotkeys) directly, without Objective-C, Swift or C in the repo: `objc.blood` sends the messages and builds the classes, `canvas.blood` & `editor.blood` are the editor, `palette.blood` is ⌘K, `prefs.blood` the settings, `overlay.blood` & `capture.blood` the picker and the capture, `scroll.blood` the stitching, `cli.blood` the commands.
 
+## Install & Update
+
+Requires macOS 15+ (Apple Silicon). No Blood compiler needed for prebuilt releases.
+
+**Homebrew (easiest install & updates):**
+
+```sh
+brew install --cask neddes/lancet/lancet
+# later:
+brew upgrade --cask lancet
+```
+
+**One-line installer (macOS arm64):**
+
+```sh
+curl -fsSL https://lancet.dev/install.sh | bash
+# later:
+lancet update
+```
+
+**Direct DMG download:** [Lancet-macos-arm64.dmg](https://lancet.dev/download) (or [GitHub Releases](https://github.com/neddes/lancet/releases/latest)).
+
 ## Build from Source
 
 Requires macOS 15+ (Apple Silicon) and the [Blood](https://blood-lang.org/) compiler (`v0.0.29`).
@@ -131,6 +159,7 @@ cd lancet
 ./scripts/build.sh            # run tests, check, lint, and build build/Lancet.app
 ./scripts/build.sh --run      # build and launch Lancet.app in the menu bar
 ./scripts/build.sh --install  # build and install into /Applications/Lancet.app
+./scripts/release.sh          # build signed .zip, .dmg, SHA256SUMS.txt & update Casks/lancet.rb
 ```
 
 ## License

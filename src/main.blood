@@ -1,5 +1,7 @@
 namespace lancet
 
+pub const LANCET_VERSION: str = "0.2.0"
+
 pub fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.write_out(std.bytes.of_str(text).view_of()) catch {
         std.sys.IoError { .. } => return 1
@@ -22,11 +24,15 @@ priv fn print_usage() -> u8 needs { std.sys.Stdio } {
           lancet window|app [flags]             Capture active or matched app window
           lancet scrolling|fullpage [flags]     Full-page scrolling capture (window, --app, or --rect)
           lancet annotate|edit <IMG> [ops...]   Headless drawing, highlight, blur, crop, resize & export
+          lancet mockup <IMG> [flags]           Wrap screenshot in browser/device mockup with bg & 3D tilt
+          lancet mockup list [--json]           List all mockup devices, browsers, screen sizes & layouts
           lancet windows [--json]               List on-screen capturable windows
           lancet ocr [IMAGE_PATH | --rect ...]  Run Apple Vision OCR + QR recognition
           lancet open <IMAGE_PATH>              Open image file in Lancet Editor
           lancet prefs [TAB]                    Open Preferences window (general, hotkeys, uploading, advanced)
           lancet config [get|reset]             Inspect or reset Lancet settings JSON
+          lancet update [--check]               Check for or install the latest Lancet release
+          lancet version                        Print installed Lancet version
           lancet bench [--json]                 Run native Blood core kernel benchmarks
           lancet self-shot <OUT_DIR>            Render full-desktop screenshots with Lancet open
 
@@ -75,6 +81,25 @@ priv fn print_usage() -> u8 needs { std.sys.Stdio } {
                                   arrow line (x,y,x2,y2), text (x,y,text), counter (x,y[,counter]),
                                   magnifier (x,y,w), measure (x,y). Optional: color, stroke, style;
                                   border and dim (spotlight)
+
+        Mockup Flags (also run 'lancet mockup list --json' for full catalog & recommended sizes):
+          --device/--browser <ID> safari-light|dark, chrome-light|dark, arc-light|dark, dia-light|dark,
+                                  screenshot, glass-light|dark, border, iphone-18-pro, iphone-18-pro-max,
+                                  iphone-air, iphone-duo, pixel-11-pro, galaxy-s26-ultra, ipad-pro-11|13,
+                                  macbook-pro-14|16, macbook-air-13, imac-24, studio-display, apple-watch
+          --variant <COLOR>       Device finish (e.g. black, silver, glacier, burgundy, space-black, midnight)
+          --url <TEXT>            Browser URL bar text (auto-detected via OCR if omitted; 'none' for blank)
+          --bg <BG>               match (extend screenshot bg), shots, sunset, cosmic, ocean, aurora, mint,
+                                  peach, midnight, slate, paper, wallpaper, transparent, #RRGGBB, or grad:#A,#B
+          --keep-outer-bg         Keep outer capture wallpaper when wrapping a window capture
+          --layout <PRESET>       flat, tilt-left, tilt-right, angle-left, angle-right, lean-back, isometric
+          --tilt <X,Y[,Z]>        Custom 3D tilt in degrees (x,y in -45..45, z in -30..30)
+          --zoom <0.5..2.0>       Subject scale inside canvas (default 1.0)
+          --padding <0..240>      Outer margin in points (default 64)
+          --radius <0..48>        Corner radius for screenshot frames (default 14)
+          --shadow <0..100>       Drop shadow strength in percent (default 45)
+          --aspect <RATIO>        Canvas aspect: auto, 4:3, 16:9, 16:10, 1:1, 9:16, 3:2
+          --fit <MODE>            Device screen fit: smart (default: extend-fit mismatches), fill, contain
         """
     write_stdout(text)
 }
@@ -103,6 +128,19 @@ pub fn main() -> u8 {
         let cmd = args[0].clone()
         if cmd == "-h" || cmd == "--help" || cmd == "help" {
             return print_usage()
+        }
+
+        if cmd == "-v" || cmd == "--version" || cmd == "version" {
+            return write_stdout("lancet $LANCET_VERSION\n")
+        }
+
+        if cmd == "update" {
+            let check_only = args.len() >= 2 && (args[1] == "--check" || args[1] == "-c")
+            if args.len() >= 2 && !check_only {
+                say_error(complaint("unknown 'lancet update ${args[1]}' (use --check or no flags)", false), false)
+                return 2
+            }
+            provide { Mac, macui.AppKit } { return run_update(check_only) }
         }
 
         if cmd == "bench" {

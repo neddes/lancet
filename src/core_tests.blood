@@ -473,3 +473,116 @@ test "a picture scrolls no further than its edges" {
     assert(clamp_scroll(5000.0, 900.0, 600.0) == 300.0)
     assert(clamp_scroll(50.0, 400.0, 600.0) == 0.0)
 }
+
+test "mockup catalog resolves devices, browsers, variants, and size guidance" {
+    let cat = mockup_catalog()
+    assert(cat.presets.len() >= 20)
+    assert(cat.backgrounds.len() >= 10)
+    assert(cat.layouts.len() >= 6)
+
+    // Friendly aliases resolve to canonical presets
+    let iphone = find_mockup_preset("iphone") ?? MockupPreset {}
+    assert(iphone.id == "iphone-18-pro" && iphone.screen_w == 402 && iphone.screen_h == 874)
+    assert(resolve_variant(iphone, "glacier") == "glacier")
+    assert(resolve_variant(iphone, "") == "black")
+
+    let safari = find_mockup_preset("safari") ?? MockupPreset {}
+    assert(safari.id == "safari-light" && safari.category == "browser")
+    assert(mockup_fit_note(safari, 1200.0, 800.0).contains("Adapts to media"))
+
+    // Size guidance detects native fit vs smart-fitted mismatch
+    assert(mockup_fit_note(iphone, 804.0, 1748.0).contains("Native fit"))
+    assert(mockup_fit_note(iphone, 1600.0, 900.0).contains("Smart-fitted"))
+
+    let mbp = find_mockup_preset("macbook") ?? MockupPreset {}
+    assert(mbp.id == "macbook-pro-14" && mbp.screen_w == 3024 && mbp.screen_h == 1964)
+    assert(mockup_fit_note(mbp, 3024.0, 1964.0).contains("Native fit"))
+
+    assert(is_valid_mockup_bg("shots") && is_valid_mockup_bg("#112233") && is_valid_mockup_bg("grad:#FF0000,#0000FF"))
+    assert(!is_valid_mockup_bg("banana") && !is_valid_mockup_bg("grad:#FF0000"))
+}
+
+test "mockup 3d projection and aspect ratio canvas sizing" {
+    let flat = project_quad(400.0, 300.0, 0.0, 0.0, 0.0)
+    assert(std.f64.abs(flat.width() - 400.0) < 0.01 && std.f64.abs(flat.height() - 300.0) < 0.01)
+
+    let tilted = project_quad(400.0, 300.0, 12.0, -20.0, 6.0)
+    assert(tilted.width() > 100.0 && tilted.height() > 100.0)
+    // Tilting left/right changes foreshortening cleanly without flipping corners inside out
+    assert(tilted.tr.x > tilted.tl.x && tilted.br.x > tilted.bl.x)
+    assert(tilted.tl.y > tilted.bl.y && tilted.tr.y > tilted.br.y)
+
+    let (w_auto, h_auto) = compute_mockup_canvas(400.0, 300.0, 50.0, "auto")
+    assert(w_auto == 500.0 && h_auto == 400.0)
+    let (w_sq, h_sq) = compute_mockup_canvas(400.0, 300.0, 50.0, "1:1")
+    assert(w_sq == 500.0 && h_sq == 500.0)
+    let (w_wide, h_wide) = compute_mockup_canvas(400.0, 300.0, 50.0, "16:9")
+    assert(w_wide >= 711.0 && h_wide == 400.0)
+}
+
+test "lancet mockup cli parses flags and refuses invalid values" {
+    let list_req = read_request(["mockup", "list", "--json"]) catch { Usage { .. } => CliRequest {} }
+    assert(list_req.cmd == "mockup" && list_req.mockup_list && list_req.json_out)
+
+    let line = "mockup shot.png --device iphone-18-pro --variant glacier --bg cosmic --layout tilt-left --zoom 1.1 --padding 80 --shadow 60 --aspect 4:3 -o out.png --json"
+    assert(refusal(line).is_empty())
+    let r = read_request(line.split(" ")) catch { Usage { .. } => CliRequest {} }
+    assert(r.cmd == "mockup" && r.target_path == "shot.png" && r.out_path == "out.png" && r.json_out)
+    assert(r.mockup.preset == "iphone-18-pro" && r.mockup.variant == "glacier" && r.mockup.bg == "cosmic")
+    assert(r.mockup.layout == "tilt-left" && r.mockup.tilt_y == -20.0 && r.mockup.zoom == 1.1 && r.mockup.aspect == "4:3")
+
+    let custom = "mockup shot.png --browser safari-dark --url lancet.app --tilt 10,-15,5 --bg #101420 -o out.png"
+    assert(refusal(custom).is_empty())
+    let cr = read_request(custom.split(" ")) catch { Usage { .. } => CliRequest {} }
+    assert(cr.mockup.preset == "safari-dark" && cr.mockup.url == "lancet.app" && cr.mockup.tilt_x == 10.0 && cr.mockup.tilt_y == -15.0 && cr.mockup.tilt_z == 5.0)
+
+    assert(refusal("mockup").contains("which picture"))
+    assert(refusal("mockup shot.png --device toaster").contains("unknown mockup preset"))
+    assert(refusal("mockup shot.png --device iphone-18-pro --variant neon").contains("unknown --variant"))
+    assert(refusal("mockup shot.png --bg banana").contains("invalid --bg"))
+    assert(refusal("mockup shot.png --tilt 90,0").contains("-45 to 45"))
+    assert(refusal("mockup shot.png --aspect 99:1").contains("invalid --aspect"))
+
+    let ext = read_request(["mockup", "shot.png", "--bg", "match", "--fit", "contain", "--keep-outer-bg"]) catch { Usage { .. } => CliRequest {} }
+    assert(ext.mockup.bg == "match" && ext.mockup.fit == "contain" && !ext.mockup.hide_outer_bg)
+    assert(refusal("mockup shot.png --fit bogus").contains("invalid --fit"))
+}
+
+test "ocr url guesser picks domains first and falls back to clean app name" {
+    assert(guess_browser_url(["Welcome", "https://shots.so/editor", "Other"]) == "shots.so/editor")
+    assert(guess_browser_url(["github.com/neddes/lancet", "Issues"]) == "github.com/neddes/lancet")
+    assert(guess_browser_url(["Lancet.png", "Benchmarks"]) == "lancet.app")
+    assert(guess_browser_url(["", "   "]) == "")
+}
+
+test "pure blood mockup engine extracts edge palette and warps 3d quad" {
+    // 16x16 image with blue top band and warm bottom band
+    let src = Vec.filled<u8>(16 * 16 * 4, 255)
+    for y in 0u64..16 {
+        for x in 0u64..16 {
+            let i = (y * 16 + x) * 4
+            src[i] = if y < 8 { 20 } else { 200 }
+            src[i + 1] = 40
+            src[i + 2] = if y < 8 { 180 } else { 60 }
+            src[i + 3] = 255
+        }
+    }
+    let pal = extract_edge_palette(src.view_of(), 16, 16)
+    assert(pal[0] == 20 && pal[2] == 180 && pal[6] == 200 && pal[8] == 60)
+
+    let out = Vec.filled<u8>(64 * 64 * 4, 0)
+    let empty: Vec<u8> = []
+    let ok = compose_mockup_rgba(
+        src.view_of(), 16, 16,
+        mut out.items.slice_mut(0, out.len()), 64, 64,
+        2, 255, 95, 64, 217, 27, 155, 96, 48, 255, 135.0,
+        empty.view_of(), 0, 0,
+        14.0, 12.0, 52.0, 16.0, 50.0, 52.0, 12.0, 48.0,
+        0.5, 6.0, 4.0,
+    )
+    assert(ok)
+    // Top-left corner is background gradient (opaque), center is warped subject (opaque)
+    assert(out[3] == 255)
+    let mid: u64 = (32 * 64 + 32) * 4
+    assert(out[mid + 3] == 255)
+}

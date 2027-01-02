@@ -32,6 +32,8 @@ pub enum Frame { None, Wallpaper, Gradient, Solid }
 pub struct Scene {
     /// `NSImage`, and the same picture as an RGBA bitmap rep.
     pub image: u64 = 0
+    /// Unframed window image when captured with a desktop wallpaper/solid backdrop.
+    pub raw_image: u64 = 0
     pub rgba: u64 = 0
     pub scale: f64 = 1.0
     pub marks: Vec<Mark> = []
@@ -40,6 +42,7 @@ pub struct Scene {
     pub hidden: Option<u64> = .None
     pub frame: Frame = .None
     pub frame_color: Rgba = ACCENT
+    pub mockup: MockupSpec = MockupSpec {}
 }
 
 pub const FRAME_PAD: f64 = 44.0
@@ -54,6 +57,7 @@ pub fn tool_name(t: ToolKind) -> str {
         .Measure => "Ruler"
         .Rect => "Rectangle"
         .Backdrop => "Backdrop"
+        .Mockup => "Mockup"
         .Pen => "Pen"
         .Magnifier => "Magnifier"
         .Blur => "Blur/Erase"
@@ -394,7 +398,7 @@ priv fn draw_mark(s: Scene, m: Mark, size: Pt) needs { Mac, macui.AppKit } {
         .Blur => draw_blur(s, m, size)
         .Magnifier => draw_magnifier(s, m)
         .Measure => draw_ruler(m.across, m.down, m.color)
-        .Select | .Backdrop | .Spotlight | .Crop => {}
+        .Select | .Backdrop | .Mockup | .Spotlight | .Crop => {}
     }
 }
 
@@ -494,12 +498,54 @@ priv fn draw_frame(s: Scene, r: Rect) needs { Mac, macui.AppKit } {
 
 // ---- The whole scene ----
 
-pub fn scene_pad(s: Scene) -> f64 { if s.frame == .None { 0.0 } else { FRAME_PAD } }
-/// Size in points, frame included.
+/// The image fed into Mockup Studio: hides the captured outer wallpaper by default when available.
+pub fn mockup_source_image(s: Scene) -> u64 {
+    if s.mockup.hide_outer_bg && s.raw_image != 0 { s.raw_image } else { s.image }
+}
+
+pub fn scene_pad(s: Scene) -> f64 { if mockup_active(s.mockup) || s.frame == .None { 0.0 } else { FRAME_PAD } }
+/// Size in points, frame or mockup included.
 pub fn scene_size(s: Scene) -> Pt needs { Mac, macui.AppKit } {
+    if mockup_active(s.mockup) {
+        let src = mockup_source_image(s)
+        let b = if src == 0 { pt(640.0, 480.0) } else { image_size(src) }
+        return mockup_output_size(b, s.mockup)
+    }
     let b = if s.image == 0 { pt(640.0, 480.0) } else { image_size(s.image) }
     let pad = scene_pad(s) * 2.0
     pt(b.x + pad, b.y + pad)
+}
+
+/// Renders just the base screenshot + all annotations (no outer backdrop/mockup).
+pub fn render_content(s: Scene) -> u64 needs { Mac, macui.AppKit } {
+    let base_img = if mockup_active(s.mockup) { mockup_source_image(s) } else { s.image }
+    if base_img == 0 { return 0 }
+    if s.marks.is_empty() && s.draft is .None { return base_img }
+    // When using raw_image instead of framed image, shift annotations back into raw window space.
+    let size = image_size(base_img)
+    let full = image_size(s.image)
+    let off_x = if base_img != s.image { (full.x - size.x) * 0.5 } else { 0.0 }
+    let off_y = if base_img != s.image { (full.y - size.y) * 0.5 } else { 0.0 }
+    let rep = bitmap(px(size.x, s.scale), px(size.y, s.scale), size)
+    draw_into(rep, true)
+    let base = rect(0.0, 0.0, size.x, size.y)
+    draw_image(base_img, base, Rect {}, OVER)
+    if off_x != 0.0 || off_y != 0.0 {
+        let t = msg(cls(c"NSAffineTransform"), c"transform")
+        let _ = Mac.d2(t, sel(c"translateXBy:yBy:"), -off_x, -off_y)
+        call(t, c"concat")
+    }
+    for m in s.marks { if m.kind == .Blur { draw_mark(s, m, full) } }
+    if s.draft is .Some(d) { if d.kind == .Blur { draw_mark(s, d, full) } }
+    draw_spotlights(s, full)
+    for i in 0..s.marks.len() {
+        if s.marks[i].kind == .Blur || s.marks[i].kind == .Spotlight { continue }
+        if s.hidden is .Some(h) { if h == i { continue } }
+        draw_mark(s, s.marks[i], full)
+    }
+    if s.draft is .Some(d) { if d.kind != .Blur && d.kind != .Spotlight { draw_mark(s, d, full) } }
+    restore_state()
+    image_of(rep, size)
 }
 
 /// Draws the scene at `origin`, scaled, and leaves the context in image coordinates.
@@ -547,6 +593,10 @@ pub fn scene_end() needs { Mac, macui.AppKit } {
 
 /// The finished picture at full resolution.
 pub fn render_scene(s: Scene) -> u64 needs { Mac, macui.AppKit } {
+    if mockup_active(s.mockup) {
+        let content = render_content(s)
+        return render_mockup_image(content, s.scale, s.mockup)
+    }
     let size = scene_size(s)
     let rep = bitmap(px(size.x, s.scale), px(size.y, s.scale), size)
     draw_into(rep, true)
@@ -570,6 +620,7 @@ pub fn set_scene_image(mut s: Scene, image: u64) needs { Mac, macui.AppKit } {
     let size = image_size(image)
     let copy = resample(image, Rect {}, size, s.scale, false)
     s.image = image
+    s.raw_image = prop(image, c"lcRawImage")
     s.rgba = first(msg(copy, c"representations"))
 }
 
