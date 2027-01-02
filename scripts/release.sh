@@ -26,7 +26,9 @@ DEV_ID="${LANCET_RELEASE_SIGN_ID:-$(security find-identity -v -p codesigning 2>/
 echo "==> Building Lancet $TAG..."
 "$ROOT/scripts/build.sh"
 
-APP="$ROOT/build/Lancet.app"
+# Sign an isolated copy so build/Lancet.app keeps your local .signing-identity for TCC.
+APP="$DIST/Lancet.app"
+cp -R "$ROOT/build/Lancet.app" "$APP"
 if [ -n "$DEV_ID" ]; then
   echo "==> Signing $APP with Developer ID ($DEV_ID)..."
   codesign --force --deep --options runtime --timestamp --sign "$DEV_ID" "$APP"
@@ -49,7 +51,7 @@ mkdir -p "$DMG_STAGE"
 cp -R "$APP" "$DMG_STAGE/Lancet.app"
 ln -s /Applications "$DMG_STAGE/Applications"
 hdiutil create -volname "Lancet $VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_VER" >/dev/null
-rm -rf "$DMG_STAGE"
+rm -rf "$DMG_STAGE" "$APP"
 cp "$DMG_VER" "$DMG_LATEST"
 
 ZIP_SHA="$(shasum -a 256 "$ZIP_VER" | awk '{print $1}')"
